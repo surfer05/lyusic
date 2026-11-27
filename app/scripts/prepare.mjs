@@ -29,8 +29,10 @@ async function fetchSpicetify(os, arch, dest) {
     writeFileSync(file, Buffer.from(await res.arrayBuffer()));
     rmSync(dest, { recursive: true, force: true });
     mkdirSync(dest, { recursive: true });
-    // bsdtar (macOS, Windows 10+) reads both zip and tar.gz.
-    execFileSync("tar", ["-xf", file, "-C", dest], { stdio: "inherit" });
+    // bsdtar (macOS, Windows 10+) reads both zip and tar.gz. On Windows name it by path: in Git
+    // Bash "tar" is GNU tar, which reads "C:\..." as a remote host.
+    const tar = process.platform === "win32" ? join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
+    execFileSync(tar, ["-xf", file, "-C", dest], { stdio: "inherit" });
     const bin = join(dest, os === "win" ? "spicetify.exe" : "spicetify");
     if (!existsSync(bin)) throw new Error(`no ${bin} after extracting ${name}`);
     console.log(`spicetify ${SPICETIFY_VERSION} → ${dest}`);
