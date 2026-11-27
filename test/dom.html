@@ -1,0 +1,73 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>lyusic DOM test</title>
+<!--
+  A stand-in for Spotify's page: a mocked Spicetify, a mocked Groq, and lyric lines in the shapes
+  Spotify uses (one text per line, and lines split into word spans). The real lyusic.js runs on it.
+  Run with: node test/dom.test.js
+-->
+<body>
+<div id="title">Alfaaz</div>
+<div id="card" dir="auto">
+    <div class="line">پتا نہیں چلا، ہم بدل گئے</div>
+    <div class="line"><span>کریں</span> <span>اب</span> <span>کیا؟</span> <span>ہم</span> <span>عشق</span> <span>میں</span> <span>پھسل</span> <span>گئے</span></div>
+    <div class="line" id="reused">تیرے دیدار سے پہلے</div>
+    <div class="line">I love you</div>
+</div>
+<script>
+    const LINES = ["پتا نہیں چلا، ہم بدل گئے", "کریں اب کیا؟ ہم عشق میں پھسل گئے", "تیرے دیدار سے پہلے", "ہم جیسے تو دل لگانے سے ڈرتے تھے", "I love you"];
+    localStorage.clear();
+    localStorage.setItem("lyusic:key", "gsk_test");
+    const log = [];
+    window.__log = log;
+
+    // Mocked Groq: answers every line it is sent, and records each call.
+    const realFetch = window.fetch;
+    window.fetch = async (url, init) => {
+        if (!String(url).includes("api.groq.com")) return realFetch(url, init);
+        const req = JSON.parse(init.body);
+        const sent = JSON.parse(req.messages[1].content).lines;
+        log.push({ model: req.model, lines: sent.length, auth: init.headers.authorization });
+        const lines = sent.map(({ i, text }) => text === "I love you"
+            ? { i, roman: "", en: "I love you" }
+            : { i, roman: `roman ${i}`, en: `english ${i}` });
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ lines }) } }] }), { status: 200 });
+    };
+
+    // Mocked Spicetify. Menu arrives late, the way Spicetify builds it after React loads.
+    window.Spicetify = {
+        Player: {
+            data: { item: { uri: "spotify:track:abc123", name: "Alfaaz", artists: [{ name: "Hamza Malik" }] } },
+            addEventListener: () => {},
+        },
+        Platform: { version: "1.3.11" },
+        CosmosAsync: {
+            get: async url => {
+                log.push({ lyricsUrl: url });
+                return { lyrics: { language: "ur", lines: LINES.map(words => ({ words })) } };
+            },
+        },
+        PopupModal: { display: o => { log.push({ modal: true }); window.__modal = o.content; }, hide: () => {} },
+        showNotification: (msg, isError) => log.push({ note: msg, isError: !!isError }),
+    };
+    setTimeout(() => {
+        Spicetify.Menu = { Item: class { constructor(name) { this.name = name; } register() { log.push({ menu: this.name }); } } };
+    }, 1000);
+
+    // Spotify renders more lines later, and reuses an element for different text.
+    setTimeout(() => {
+        const d = document.createElement("div");
+        d.className = "line";
+        d.id = "late";
+        d.textContent = LINES[3];
+        document.getElementById("card").appendChild(d);
+    }, 2000);
+    setTimeout(() => { document.getElementById("reused").textContent = "not a lyric any more"; }, 3500);
+
+    setTimeout(() => {
+        document.body.dataset.log = JSON.stringify(log);
+        document.title = "done";
+    }, 5000);
+</script>
+<script src="../lyusic.js"></script>
+</body>

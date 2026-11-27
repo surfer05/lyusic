@@ -1,0 +1,27 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - name: Check the tag matches the version in lyusic.js
+        run: |
+          v=$(sed -n 's/.*const VERSION = "\(.*\)";.*/\1/p' lyusic.js)
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "lyusic.js says $v, tag is $GITHUB_REF_NAME"; exit 1; }
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" lyusic.js install.ps1 install.sh --generate-notes --title "Lyusic $GITHUB_REF_NAME"

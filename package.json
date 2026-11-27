@@ -1,0 +1,12 @@
+{
+    "name": "lyusic",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Romanized and English lines under Spotify lyrics (Spicetify extension)",
+    "scripts": {
+        "test": "node --test test/core.test.js test/dom.test.js"
+    },
+    "devDependencies": {
+        "jsdom": "^25.0.1"
+    }
+}
