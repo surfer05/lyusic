@@ -11,7 +11,7 @@
 (function lyusic() {
     "use strict";
 
-    const VERSION = "0.1.0";
+    const VERSION = "0.1.1";
     const MODEL = "openai/gpt-oss-120b";
     const ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
     const KEY_STORE = "lyusic:key";
@@ -383,8 +383,17 @@
 
     async function start() {
         // Only what translation itself needs. The menu entry is optional and must not hold this up.
-        while (!(window.Spicetify?.Player?.addEventListener && Spicetify.CosmosAsync && Spicetify.Platform
-            && Spicetify.PopupModal && document.body)) {
+        const needs = {
+            "Spicetify.Player": () => window.Spicetify?.Player?.addEventListener,
+            "Spicetify.CosmosAsync": () => window.Spicetify?.CosmosAsync,
+            "Spicetify.Platform": () => window.Spicetify?.Platform,
+            "Spicetify.PopupModal": () => window.Spicetify?.PopupModal,
+            "document.body": () => document.body,
+        };
+        const missing = () => Object.keys(needs).filter(name => !needs[name]());
+        for (let waited = 0; missing().length; waited += 300) {
+            // Say what is missing once, so a broken Spicetify on some Spotify version is diagnosable.
+            if (waited === 30_000) console.warn(`[lyusic] still waiting for ${missing().join(", ")}; Spicetify may not support this Spotify version`);
             await sleep(300);
         }
         const style = document.createElement("style");

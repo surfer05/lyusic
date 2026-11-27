@@ -41,6 +41,7 @@ jobs:
           Start-Sleep 30
           Get-Process Spotify -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-ChildItem (Join-Path $env:APPDATA "Spotify") | Format-Table Name, Length
+          Write-Host ("Spotify version: " + (Get-Item (Join-Path $env:APPDATA "Spotify\Spotify.exe")).VersionInfo.ProductVersion)
 
       - name: Spotify's prefs file (a real user has it from their first launch)
         shell: powershell
