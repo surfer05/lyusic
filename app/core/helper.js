@@ -105,9 +105,21 @@ async function register(exePath, workDir) {
     return "launch agent";
 }
 
+/** Remove every way register() may have used. Never throws: an uninstall must finish. */
+async function unregister() {
+    if (process.platform === "win32") {
+        await ex.run("schtasks", ["/Delete", "/TN", TASK_NAME, "/F"]);
+        await ex.run("reg", ["delete", RUN_KEY, "/v", "Lyusic", "/f"]);
+        return;
+    }
+    const file = path.join(os.homedir(), "Library", "LaunchAgents", `${AGENT_LABEL}.plist`);
+    await ex.run("launchctl", ["bootout", `gui/${process.getuid()}`, file]);
+    fs.rmSync(file, { force: true });
+}
+
 async function isRegistered() {
     if (process.platform === "win32") return (await ex.run("schtasks", ["/Query", "/TN", TASK_NAME])).code === 0;
     return (await ex.run("launchctl", ["print", `gui/${process.getuid()}/${AGENT_LABEL}`])).code === 0;
 }
 
-module.exports = { register, isRegistered, taskXml, agentPlist, TASK_NAME, AGENT_LABEL };
+module.exports = { register, unregister, isRegistered, taskXml, agentPlist, TASK_NAME, AGENT_LABEL };

@@ -21,6 +21,7 @@ module.exports = {
         allowElevation: false,
         runAfterFinish: true,
         deleteAppDataOnUninstall: false,
+        include: "installer.nsh", // in buildResources (packaging/), as in Subline
         artifactName: "Lyusic-Setup.${ext}",
     },
     mac: {

@@ -1,6 +1,6 @@
 {
     "name": "lyusic",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "private": true,
     "description": "Romanized and English lines under Spotify lyrics (Spicetify extension)",
     "scripts": {

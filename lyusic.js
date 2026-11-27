@@ -11,7 +11,7 @@
 (function lyusic() {
     "use strict";
 
-    const VERSION = "0.2.1";
+    const VERSION = "0.2.2";
     const MODEL = "openai/gpt-oss-120b";
     const ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
     const KEY_STORE = "lyusic:key";
@@ -34,6 +34,17 @@
         const key = s => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
         return key(a) === key(b);
     };
+
+    // Common English words. A song is skipped as English only when Spotify says "en" AND at least a
+    // fifth of its words are these: Spotify sometimes labels Hindi or Punjabi in Latin letters "en".
+    const ENGLISH = new Set(("the you i a to and me my it in is of that on your we be for all love this just don't dont "
+        + "can so but know like what with when never now get go got up no yeah baby out are was i'm im it's its "
+        + "not do one want feel need way time heart night tell say see make let our they she he her him").split(" "));
+    function looksEnglish(lines) {
+        const words = lines.join(" ").toLowerCase().match(/[a-z']+/g) || [];
+        if (words.length < 10) return false;
+        return words.filter(w => ENGLISH.has(w)).length / words.length >= 0.2;
+    }
 
     /** The distinct lines that have words in them, in song order. */
     function usefulLines(lines) {
@@ -98,16 +109,45 @@
         return null;
     }
 
+    /**
+     * The rows of the model's reply. Normally {"lines":[…]}; when that does not parse (a reply cut
+     * off at the length limit, one broken row), every complete row object in it is kept instead,
+     * so one bad row never costs the whole song.
+     */
+    function replyRows(content) {
+        const s = String(content ?? "");
+        const json = firstJsonObject(s);
+        if (json) {
+            try {
+                const data = JSON.parse(json);
+                if (Array.isArray(data?.lines)) return data.lines;
+            } catch { /* fall through to salvage */ }
+        }
+        const rows = [];
+        for (let at = s.indexOf("{"); at >= 0; at = s.indexOf("{", at + 1)) {
+            const obj = firstJsonObject(s.slice(at));
+            if (!obj) continue;
+            try {
+                const row = JSON.parse(obj);
+                if (row && typeof row === "object" && !Array.isArray(row) && "i" in row && !("lines" in row)) rows.push(row);
+            } catch { /* not a row */ }
+        }
+        return rows;
+    }
+
+    /**
+     * Map(line text → { roman, en }), plus `answered`: the indexes the model gave a row for (an
+     * English line can be answered with nothing to show). Throws when nothing could be read.
+     */
     function parseResult(content, lines) {
-        const json = firstJsonObject(String(content ?? ""));
-        if (!json) throw new Error("the model sent no JSON");
-        const data = JSON.parse(json);
-        const rows = Array.isArray(data?.lines) ? data.lines : null;
-        if (!rows) throw new Error("the model's reply has no lines");
+        const rows = replyRows(content);
+        if (!rows.length) throw unreadable("the model sent no JSON");
         const out = new Map();
+        out.answered = new Set();
         for (const row of rows) {
             const i = Number(row?.i);
             if (!Number.isInteger(i) || i < 0 || i >= lines.length) continue;
+            out.answered.add(i);
             const line = lines[i];
             const roman = needsRoman(line) ? norm(row.roman) : "";
             let en = norm(row.en);
@@ -115,47 +155,102 @@
             if (sameWords(en, line)) en = "";
             if (roman || en) out.set(line, { roman, en });
         }
+        if (!out.answered.size) throw unreadable("the model's reply has no lines");
         return out;
     }
 
-    /** One song, one request; a reply that cannot be read is asked for once more straight away. */
+    /** Errors worth retrying on their own: rate limits, Groq hiccups, the network, unreadable replies. */
+    function unreadable(message) {
+        const e = new Error(message);
+        e.transient = true;
+        return e;
+    }
+
+    const CHUNK = 60;            // lines per request: long songs stay under the reply-length limit
+    const RETRY_WAITS = [2000, 8000];
+    const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+
+    /**
+     * A whole song: one request (a long song in parts of 60 lines), each retried on its own when
+     * the error is temporary, and lines the model skipped asked for once more.
+     */
     async function callGroq(lines, meta, key) {
-        try {
-            return await askGroq(lines, meta, key);
-        } catch (e) {
-            if (!(e instanceof SyntaxError) && !/the model/.test(e.message)) throw e;
-            console.warn("[lyusic] unreadable reply, asking again:", e.message);
-            return askGroq(lines, meta, key);
+        const out = new Map();
+        for (let start = 0; start < lines.length; start += CHUNK) {
+            const part = lines.slice(start, start + CHUNK);
+            const got = await withRetry(() => askGroq(part, meta, key));
+            const skipped = part.filter((_, i) => !got.answered.has(i));
+            if (skipped.length) {
+                try {
+                    const more = await withRetry(() => askGroq(skipped, meta, key));
+                    for (const [line, v] of more) got.set(line, v);
+                } catch (e) {
+                    if (!e.transient) throw e; // a skipped line stays untranslated rather than failing the song
+                }
+            }
+            for (const [line, v] of got) out.set(line, v);
+        }
+        return out;
+    }
+
+    async function withRetry(fn) {
+        for (let attempt = 0; ; attempt++) {
+            try {
+                return await fn();
+            } catch (e) {
+                if (!e.transient || attempt >= RETRY_WAITS.length) throw e;
+                await sleepMs(Math.min(e.retryAfterMs ?? RETRY_WAITS[attempt], 30_000));
+            }
         }
     }
 
     async function askGroq(lines, meta, key) {
-        const res = await fetch(ENDPOINT, {
-            method: "POST",
-            headers: { "authorization": `Bearer ${key}`, "content-type": "application/json" },
-            body: JSON.stringify({
-                model: MODEL,
-                messages: buildMessages(lines, meta),
-                temperature: 0.3,
-                reasoning_effort: "low",
-                response_format: { type: "json_object" },
-                max_completion_tokens: 8192,
-            }),
-        });
-        if (!res.ok) {
-            let detail = "";
-            try { detail = (await res.json())?.error?.message || ""; } catch { /* not JSON */ }
-            if (res.status === 401) throw new Error("Groq rejected the key. Check it in the profile menu → Lyusic.");
-            if (res.status === 429) throw new Error("Groq rate limit hit. It will try again in a bit.");
-            throw new Error(`Groq error ${res.status}${detail ? `: ${detail}` : ""}`);
+        let res;
+        try {
+            res = await fetch(ENDPOINT, {
+                method: "POST",
+                headers: { "authorization": `Bearer ${key}`, "content-type": "application/json" },
+                body: JSON.stringify({
+                    model: MODEL,
+                    messages: buildMessages(lines, meta),
+                    temperature: 0.3,
+                    reasoning_effort: "low",
+                    // No response_format: with it, Groq rejects a whole reply (400 json_validate_failed)
+                    // over one stray character. The prompt asks for JSON and replyRows() reads it leniently.
+                    max_completion_tokens: 8192,
+                }),
+            });
+        } catch (cause) {
+            throw unreadable(`Groq could not be reached (${cause?.message || cause})`);
         }
-        const body = await res.json();
+        if (!res.ok) {
+            let detail = "", error = null;
+            try { error = (await res.json())?.error || null; detail = error?.message || ""; } catch { /* not JSON */ }
+            // Groq's own JSON check failed but it sends the reply along: read the rows from it.
+            if (res.status === 400 && typeof error?.failed_generation === "string") {
+                return parseResult(error.failed_generation, lines); // unreadable → transient → retried
+            }
+            if (res.status === 401) {
+                const e = new Error("Groq did not accept the key. Press Ctrl+Shift+L (Cmd+Shift+L on Mac) to check it.");
+                e.auth = true;
+                throw e;
+            }
+            const e = new Error(`Groq error ${res.status}${detail ? `: ${detail}` : ""}`);
+            if (res.status === 429 || res.status >= 500) {
+                e.transient = true;
+                const after = Number(res.headers?.get?.("retry-after"));
+                if (Number.isFinite(after) && after > 0) e.retryAfterMs = after * 1000;
+            }
+            throw e;
+        }
+        let body;
+        try { body = await res.json(); } catch { throw unreadable("Groq sent a reply that is not JSON"); }
         return parseResult(body?.choices?.[0]?.message?.content, lines);
     }
 
     // Exported for tests under Node; Spotify loads this file as a plain script.
     if (typeof module === "object" && module.exports) {
-        module.exports = { norm, needsRoman, usefulLines, buildMessages, parseResult, callGroq, MODEL };
+        module.exports = { norm, needsRoman, usefulLines, buildMessages, parseResult, callGroq, looksEnglish, MODEL, CHUNK, RETRY_WAITS };
         return;
     }
 
@@ -191,7 +286,7 @@
 
     // ---------- the song that is playing ----------
 
-    /** { id, meta, lines, lineSet, allText, lang, result, pending, failedAt } for the current track. */
+    /** { id, meta, lines, lineSet, allText, lang, result, pending, failures, retryAt, gaveUp } for the current track. */
     let cur = null;
 
     async function fetchLyrics(id, imageUrl) {
@@ -237,10 +332,15 @@
         schedule();
     }
 
+    // A song that still fails after callGroq's own quick retries is tried again after these waits,
+    // then left alone until it is played again. Only a wrong key, or the last failure, says anything.
+    const SONG_RETRY_WAITS = [RETRY_MS, 2 * 60_000];
+    let keyComplaintShown = false;
+
     function ensureTranslation(me) {
         if (me.result || me.pending || !me.lines.length) return;
-        if (me.failedAt && Date.now() - me.failedAt < RETRY_MS) return;
-        if (me.lang === "en") { me.result = new Map(); return; }
+        if (me.gaveUp || (me.retryAt && Date.now() < me.retryAt)) return;
+        if (me.lang === "en" && looksEnglish(me.lines)) { me.result = new Map(); return; }
         const key = localStorage.getItem(KEY_STORE);
         if (!key) { askForKeyOnce(); return; }
         me.pending = callGroq(me.lines, me.meta, key)
@@ -248,10 +348,22 @@
                 me.result = map;
                 cachePut(me.id, map);
             }, err => {
-                me.failedAt = Date.now();
                 console.error("[lyusic]", err);
-                Spicetify.showNotification(`Lyusic: ${err.message}`, true);
-                setTimeout(schedule, RETRY_MS + 100);
+                me.failures = (me.failures || 0) + 1;
+                if (err.auth) {
+                    me.gaveUp = true; // until the key changes (Save clears it)
+                    if (!keyComplaintShown) Spicetify.showNotification(`Lyusic: ${err.message}`, true);
+                    keyComplaintShown = true;
+                    return;
+                }
+                const wait = SONG_RETRY_WAITS[me.failures - 1];
+                if (wait === undefined) {
+                    me.gaveUp = true;
+                    Spicetify.showNotification("Lyusic could not translate this song right now. It tries again the next time you play it.");
+                    return;
+                }
+                me.retryAt = Date.now() + wait;
+                setTimeout(() => { if (cur === me) schedule(); }, wait + 100);
             })
             .finally(() => {
                 me.pending = null;
@@ -370,14 +482,15 @@
             const key = field("key").value.trim();
             if (key) localStorage.setItem(KEY_STORE, key); else localStorage.removeItem(KEY_STORE);
             localStorage.setItem(SETTINGS_STORE, JSON.stringify({ roman: field("roman").checked, en: field("en").checked }));
-            if (cur) cur.failedAt = 0;
+            if (cur) Object.assign(cur, { failures: 0, retryAt: 0, gaveUp: false });
+            keyComplaintShown = false;
             Spicetify.PopupModal.hide();
             Spicetify.showNotification("Lyusic saved");
             schedule();
         });
         field("clear").addEventListener("click", () => {
             cacheClear();
-            if (cur) { cur.result = null; cur.failedAt = 0; }
+            if (cur) Object.assign(cur, { result: null, failures: 0, retryAt: 0, gaveUp: false });
             Spicetify.showNotification("Lyusic: saved translations cleared");
             schedule();
         });

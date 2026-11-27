@@ -45,6 +45,13 @@ if (arg("--repair")) {
         dropLock();
         app.exit(0);
     });
+} else if (arg("--uninstall")) {
+    // Run by the uninstaller (packaging/installer.nsh), not on an app update.
+    app.whenReady().then(async () => {
+        try { log("install.log", `uninstall: ${await flow.uninstall(ctx)}`); } catch (e) { log("install.log", `uninstall error: ${e.message}`); }
+        dropLock();
+        app.exit(0);
+    });
 } else if (arg("--headless-install")) {
     app.whenReady().then(async () => {
         const result = argValue("--result") || path.join(ctx.stateDir, "headless-result.json");

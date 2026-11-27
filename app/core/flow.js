@@ -152,4 +152,27 @@ async function repair(raw) {
     return "repaired";
 }
 
-module.exports = { install, repair, status, source, refreshSource, versionOf, newer, loadState };
+/**
+ * Uninstalling the app: stop the background repair and put Spotify back the way it was (Spotify
+ * is reopened if it was open). Never throws, so the uninstaller always finishes.
+ */
+async function uninstall(raw) {
+    const ctx = context(raw);
+    const { spotify, spicetify, helper } = ctx;
+    const done = [];
+    try { await helper.unregister(); done.push("repair removed"); } catch (e) { done.push(`repair: ${e.message}`); }
+    try {
+        const p = spotify.paths();
+        if (fs.existsSync(p.exe) && spotify.isPatched(p)) {
+            const running = await spotify.isRunning();
+            await spotify.quit();
+            const r = await spicetify.restore();
+            done.push(r.code === 0 ? "spotify restored" : `restore: ${r.out}`);
+            if (running) spotify.start(p);
+        }
+    } catch (e) { done.push(`restore: ${e.message}`); }
+    try { fs.rmSync(statePath(ctx), { force: true }); } catch { }
+    return done.join("; ");
+}
+
+module.exports = { install, repair, uninstall, status, source, refreshSource, versionOf, newer, loadState };

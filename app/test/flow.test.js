@@ -38,8 +38,8 @@ function world({ store = false, installed = true, prefs = true, running = false,
         ensureFirstRun: async () => { s.calls.push("firstRun"); fs.writeFileSync(p.prefs, ""); },
         removeStore: async () => { s.calls.push("removeStore"); s.store = false; },
     };
-    const spicetify = { patch: async (src, key) => { s.calls.push(`patch:${key}`); writePatch(withPresetKey(src, key)); } };
-    const helper = { register: async () => { s.calls.push("register"); if (s.refuseRepair) throw new Error("Access is denied."); return "task"; } };
+    const spicetify = { patch: async (src, key) => { s.calls.push(`patch:${key}`); writePatch(withPresetKey(src, key)); }, restore: async () => { s.calls.push("restore"); fs.rmSync(path.join(p.apps, "xpui"), { recursive: true, force: true }); return { code: 0, out: "" }; } };
+    const helper = { register: async () => { s.calls.push("register"); if (s.refuseRepair) throw new Error("Access is denied."); return "task"; }, unregister: async () => { s.calls.push("unregister"); } };
     const ctx = { resourcesDir, stateDir: path.join(root, "state"), exePath: "C:\\Lyusic\\Lyusic.exe",
         platform: "win32", spotify, spicetify, helper, fetch: async () => ({ ok: false }) };
     return { ctx, s, p };
@@ -132,4 +132,18 @@ test("a refused repair task never fails the install: Lyusic is already in Spotif
     assert.match(r.repair, /^failed: Access is denied/);
     assert.deepEqual(s.calls, ["firstRun", "quit", "patch:gsk_f", "register", "start"]);
     assert.equal(flow.loadState(ctx).key, "gsk_f");
+});
+
+test("uninstall: removes the repair, puts Spotify back, reopens it only if it was open", async () => {
+    const { ctx, s, p } = world();
+    await flow.install(ctx, { key: "gsk_u" });
+    s.running = true; s.calls.length = 0;
+    assert.match(await flow.uninstall(ctx), /repair removed; spotify restored/);
+    assert.deepEqual(s.calls, ["unregister", "quit", "restore", "start"]);
+    assert.equal(fs.existsSync(path.join(p.apps, "xpui", "index.html")), false);
+    assert.equal(await flow.repair(ctx), "not installed", "no repair after uninstall");
+
+    s.running = false; s.calls.length = 0;
+    await flow.uninstall(ctx); // nothing patched any more: only the repair is (re)removed
+    assert.deepEqual(s.calls, ["unregister"]);
 });

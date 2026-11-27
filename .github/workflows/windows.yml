@@ -104,3 +104,23 @@ jobs:
           if ((Get-Content "$env:APPDATA\Lyusic\repair.log" | Select-Object -Last 1) -notmatch "repaired$") { throw "repair did not run" }
           if ((Get-Content "$env:APPDATA\Spotify\Apps\xpui\index.html" -Raw) -notmatch "extensions/lyusic.js") { throw "Spotify is still unpatched" }
           Write-Host "OK: the background repair put Lyusic back"
+
+      - name: Uninstalling the app leaves nothing behind (repair gone, Spotify restored)
+        run: |
+          $exe = (Get-Content C:\lyusic-ci\exe.txt).Trim()
+          $uninstaller = Join-Path (Split-Path $exe) "Uninstall Lyusic.exe"
+          if (-not (Test-Path $uninstaller)) { throw "no uninstaller at $uninstaller" }
+          .\app\scripts\ci-as-user.ps1 -Name uninstall -Command "start `"`" /wait `"$uninstaller`" /S"
+          Start-Sleep 5
+          Write-Host "--- install.log"; Get-Content "$env:APPDATA\Lyusic\install.log" -ErrorAction SilentlyContinue | Select-Object -Last 3
+          $ErrorActionPreference = "Continue"
+          schtasks /Query /TN "\Lyusic\Repair" 2>&1 | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw "the repair task is still there" }
+          reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v Lyusic 2>&1 | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw "the sign-in entry is still there" }
+          $index = "$env:APPDATA\Spotify\Apps\xpui\index.html"
+          if ((Test-Path $index) -and ((Get-Content $index -Raw) -match "lyusic")) { throw "Spotify still loads Lyusic" }
+          if (-not (Test-Path "$env:APPDATA\Spotify\Spotify.exe")) { throw "Spotify itself was removed" }
+          if (Test-Path $exe) { throw "the app is still installed" }
+          Write-Host "OK: uninstalled; Spotify is back to normal and still installed"
+          exit 0
