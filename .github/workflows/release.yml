@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: cd app && npm ci && npm run dist:win
+      - run: cd app && npm ci && node scripts/prepare.mjs win x64 && npx --no-install electron-builder --win --x64 --publish never
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -47,7 +47,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: cd app && npm ci && npm run dist:mac
+      - run: cd app && npm ci && node scripts/prepare.mjs mac arm64 && node scripts/prepare.mjs mac x64 && npx --no-install electron-builder --mac --publish never
       - uses: actions/upload-artifact@v4
         with:
           name: mac

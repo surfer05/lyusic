@@ -35,7 +35,8 @@ jobs:
       - name: Build Lyusic-Setup.exe
         working-directory: app
         run: |
-          npm run dist:win; if ($LASTEXITCODE) { exit 1 }
+          node scripts/prepare.mjs win x64; if ($LASTEXITCODE) { Write-Host "prepare exit $LASTEXITCODE"; exit 1 }
+          npx --no-install electron-builder --win --x64 --publish never; Write-Host "electron-builder exit $LASTEXITCODE"; if ($LASTEXITCODE) { exit 1 }
           Get-Item release\Lyusic-Setup.exe | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v4
