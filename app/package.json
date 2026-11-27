@@ -1,7 +1,7 @@
 {
     "name": "lyusic",
     "productName": "Lyusic",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "description": "Spotify lyrics in Latin letters and English",
     "main": "main.js",
     "private": true,
@@ -16,6 +16,7 @@
     },
     "devDependencies": {
         "electron": "^33.4.11",
-        "electron-builder": "^25.1.8"
+        "electron-builder": "^25.1.8",
+        "jsdom": "^25.0.1"
     }
 }

@@ -56,7 +56,38 @@ test("parseResult: an English line handed back with other hyphens, quotes or spa
     assert.deepEqual([...map.keys()], [lines[2]]);
 });
 
+test("parseResult: reads the first JSON object when the model adds anything after it", () => {
+    const obj = JSON.stringify({ lines: [{ i: 0, roman: "pata nahi {chala}", en: "We didn't \"notice\" }" }] });
+    for (const reply of [
+        obj + "\n```",                                   // a stray code fence
+        obj + "\n{\"note\": \"done\"}",                    // a second object (the error in Spotify)
+        obj + "}",                                             // a stray brace
+        "Here you go:\n" + obj + "\nHope this helps {:",    // words around it
+    ]) {
+        const map = parseResult(reply, URDU);
+        assert.deepEqual(map.get(URDU[0]), { roman: "pata nahi {chala}", en: "We didn't \"notice\" }" }, reply);
+    }
+});
+
 test("parseResult: a reply without JSON is an error", () => {
     assert.throws(() => parseResult("sorry", URDU), /no JSON/);
     assert.throws(() => parseResult('{"x":1}', URDU), /no lines/);
+});
+
+test("callGroq: an unreadable reply is asked for once more, a good second reply is used", async () => {
+    const { callGroq } = require("../lyusic.js");
+    const replies = ["no json at all", JSON.stringify({ lines: [{ i: 0, roman: "pata nahi chala", en: "We didn't notice" }] })];
+    let calls = 0;
+    const realFetch = global.fetch;
+    global.fetch = async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: replies[calls++] } }] }) });
+    try {
+        const map = await callGroq([URDU[0]], {}, "gsk_x");
+        assert.equal(calls, 2);
+        assert.equal(map.get(URDU[0]).roman, "pata nahi chala");
+        calls = 0; replies[1] = "still nothing";
+        await assert.rejects(callGroq([URDU[0]], {}, "gsk_x"), /no JSON/);
+        assert.equal(calls, 2, "only one retry");
+    } finally {
+        global.fetch = realFetch;
+    }
 });

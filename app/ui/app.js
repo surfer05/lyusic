@@ -17,10 +17,13 @@ async function refresh() {
     show("loading");
     status = await window.lyusic.status();
     $("key-saved").hidden = !status.hasKey;
-    $("patched-note").hidden = !status.patched;
-    $("install").textContent = status.patched ? "Install again" : "Install";
+    $("install").textContent = status.patched ? "Update" : "Install";
+    $("action-note").textContent = status.patched
+        ? "Lyusic is already in your Spotify. Update saves this key and restarts Spotify."
+        : "Spotify closes and opens again with Lyusic in it.";
     $("store-note").hidden = !status.store;
     show("setup");
+    $("key").focus();
 }
 
 async function run(key) {
@@ -35,7 +38,9 @@ async function run(key) {
     show("error");
 }
 
-$("install").addEventListener("click", () => {
+// The form: the button and Enter in the key field both submit it.
+$("form").addEventListener("submit", e => {
+    e.preventDefault();
     const key = $("key").value.trim();
     if (!key && !status.hasKey) {
         $("key").classList.add("invalid");

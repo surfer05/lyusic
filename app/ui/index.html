@@ -16,13 +16,14 @@
     <section id="loading" class="screen"><p class="muted">Looking for Spotify…</p></section>
 
     <section id="setup" class="screen" hidden>
-        <label for="key">Your Groq key</label>
-        <input id="key" type="password" placeholder="gsk_…" autocomplete="off" spellcheck="false">
-        <p class="hint">Free at <a href="#" data-url="https://console.groq.com/keys">console.groq.com/keys</a>. <span id="key-saved" hidden>A key is saved; leave this empty to keep it.</span></p>
-        <button id="install" class="primary">Install</button>
+        <form id="form" class="screen-body">
+            <label for="key">Your Groq key</label>
+            <input id="key" type="password" placeholder="Paste your key (gsk_…) and press Enter" autocomplete="off" spellcheck="false" autofocus>
+            <p class="hint">Free at <a href="#" data-url="https://console.groq.com/keys">console.groq.com/keys</a>. <span id="key-saved" hidden>Your key is saved, so you can leave this empty.</span></p>
+            <button id="install" type="submit" class="primary">Install</button>
+        </form>
         <p class="hint" id="store-note" hidden>Your Spotify is the Microsoft Store version, which Windows locks. Install moves you to the regular Spotify app from spotify.com first: same account and playlists, you sign in once more.</p>
-        <p class="hint" id="restart-note">Spotify closes and opens again while Lyusic is added.</p>
-        <p class="status" id="patched-note" hidden>Lyusic is in your Spotify. Install again to change the key or repair it.</p>
+        <p class="hint" id="action-note">Spotify closes and opens again with Lyusic in it.</p>
     </section>
 
     <section id="working" class="screen" hidden>

@@ -36,3 +36,5 @@ pre { white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow
     padding: 10px; border-radius: 8px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { ol li::before { animation: none; } }
+
+form { display: flex; flex-direction: column; gap: 14px; margin: 0; }

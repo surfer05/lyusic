@@ -11,7 +11,7 @@
 (function lyusic() {
     "use strict";
 
-    const VERSION = "0.2.0";
+    const VERSION = "0.2.1";
     const MODEL = "openai/gpt-oss-120b";
     const ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
     const KEY_STORE = "lyusic:key";
@@ -76,12 +76,32 @@
     }
 
     /** The model's reply → Map(line text → { roman, en }). Lines it left out are simply absent. */
+    /**
+     * The first complete JSON object in the text. The model sometimes adds words, a code fence or
+     * a second object after it, so "first { to last }" is not enough: walk the braces, skipping
+     * those inside strings, until the first object closes.
+     */
+    function firstJsonObject(s) {
+        const start = s.indexOf("{");
+        if (start < 0) return null;
+        let depth = 0, inString = false, escaped = false;
+        for (let i = start; i < s.length; i++) {
+            const c = s[i];
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (c === "\\") escaped = true;
+                else if (c === '"') inString = false;
+            } else if (c === '"') inString = true;
+            else if (c === "{") depth++;
+            else if (c === "}" && --depth === 0) return s.slice(start, i + 1);
+        }
+        return null;
+    }
+
     function parseResult(content, lines) {
-        const s = String(content ?? "");
-        const a = s.indexOf("{");
-        const b = s.lastIndexOf("}");
-        if (a < 0 || b <= a) throw new Error("the model sent no JSON");
-        const data = JSON.parse(s.slice(a, b + 1));
+        const json = firstJsonObject(String(content ?? ""));
+        if (!json) throw new Error("the model sent no JSON");
+        const data = JSON.parse(json);
         const rows = Array.isArray(data?.lines) ? data.lines : null;
         if (!rows) throw new Error("the model's reply has no lines");
         const out = new Map();
@@ -98,7 +118,18 @@
         return out;
     }
 
+    /** One song, one request; a reply that cannot be read is asked for once more straight away. */
     async function callGroq(lines, meta, key) {
+        try {
+            return await askGroq(lines, meta, key);
+        } catch (e) {
+            if (!(e instanceof SyntaxError) && !/the model/.test(e.message)) throw e;
+            console.warn("[lyusic] unreadable reply, asking again:", e.message);
+            return askGroq(lines, meta, key);
+        }
+    }
+
+    async function askGroq(lines, meta, key) {
         const res = await fetch(ENDPOINT, {
             method: "POST",
             headers: { "authorization": `Bearer ${key}`, "content-type": "application/json" },
