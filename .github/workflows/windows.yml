@@ -1,9 +1,10 @@
 name: windows
 
-# Runs the Windows install the way a Windows user does, on a real Windows machine:
-# Spotify installed, install.ps1 run in Windows PowerShell 5.1, then checks that the
-# patched Spotify actually loads lyusic.js. (It cannot log in to Spotify, so it does not
-# show lyrics; that part is the same lyusic.js the Mac runs.)
+# The Windows install, end to end, on a fresh Windows machine with no Spotify and no Spicetify:
+# install.ps1 runs as a normal (non-administrator) user, the way a Windows user runs it, and has to
+# install Spotify, install Spicetify and load Lyusic by itself. Then it runs again (the update
+# path), and the patched Spotify is checked. It cannot sign in to Spotify, so it does not show
+# lyrics; that part is the same lyusic.js the Mac runs.
 on:
   push:
     branches: [main]
@@ -12,7 +13,7 @@ on:
 jobs:
   install:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,82 +22,61 @@ jobs:
       - run: npm ci
       - run: npm test
 
-      # Spotify's installer refuses to run as administrator, and CI runs as administrator,
-      # so start it with administrator rights dropped. It installs per user into %APPDATA%\Spotify.
-      - name: Install Spotify
-        shell: powershell
-        run: |
-          $setup = Join-Path $env:TEMP "SpotifyFullSetup.exe"
-          Invoke-WebRequest -UseBasicParsing https://download.scdn.co/SpotifyFullSetup.exe -OutFile $setup
-          runas /trustlevel:0x20000 "$setup /silent"
-          Write-Host "runas exit code: $LASTEXITCODE"
-          $spa = Join-Path $env:APPDATA "Spotify\Apps\xpui.spa"
-          for ($i = 0; $i -lt 120 -and -not (Test-Path $spa); $i++) { Start-Sleep 2 }
-          if (-not (Test-Path $spa)) {
-            Get-Process | Where-Object { $_.Name -like "*potify*" } | Format-Table Name, Id
-            Get-ChildItem $env:APPDATA | Format-Table Name
-            throw "Spotify did not install: no $spa"
-          }
-          # Let the installer finish and Spotify start once (that writes its prefs file), then close it.
-          Start-Sleep 30
-          Get-Process Spotify -ErrorAction SilentlyContinue | Stop-Process -Force
-          Get-ChildItem (Join-Path $env:APPDATA "Spotify") | Format-Table Name, Length
-          Write-Host ("Spotify version: " + (Get-Item (Join-Path $env:APPDATA "Spotify\Spotify.exe")).VersionInfo.ProductVersion)
-
-      - name: Spotify's prefs file (a real user has it from their first launch)
-        shell: powershell
-        run: |
-          $prefs = Join-Path $env:APPDATA "Spotify\prefs"
-          if (-not (Test-Path $prefs)) { New-Item -ItemType File -Force $prefs | Out-Null }
-          Get-ChildItem (Join-Path $env:APPDATA "Spotify") | Select-Object -First 15 Name
-
-      # Spicetify's own installer refuses to run as administrator, and CI runs as administrator,
-      # so put spicetify.exe where that installer would. install.ps1 then skips that step.
-      - name: Install Spicetify CLI
-        shell: powershell
-        run: |
-          $dir = Join-Path $env:LOCALAPPDATA "spicetify"
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          $zip = Join-Path $env:TEMP "spicetify.zip"
-          Invoke-WebRequest -UseBasicParsing "https://github.com/spicetify/cli/releases/download/v2.46.7/spicetify-2.46.7-windows-x64.zip" -OutFile $zip
-          Expand-Archive $zip -DestinationPath $dir -Force
-          Add-Content $env:GITHUB_PATH $dir
-
-      # CI runs as administrator, which Spicetify refuses. A real user opening PowerShell as
-      # administrator hits the same wall, so check install.ps1 stops there with a clear message.
-      - name: As administrator, install.ps1 stops with a clear message
+      - name: As administrator, install.ps1 stops at once with a clear message
         shell: powershell
         run: |
           $ErrorActionPreference = "Continue"
           $out = & powershell -NoProfile -Command "Get-Content .\install.ps1 -Raw | Invoke-Expression" 2>&1 | Out-String
           $code = $LASTEXITCODE
           Write-Host $out
-          if ($code -eq 0) { throw "expected install.ps1 to stop when Spicetify refuses to run" }
-          if ($out -notmatch "opened as Administrator") { throw "the Administrator hint is missing" }
-          if ($out -match "Illegal characters") { throw "still fails with the old path error" }
+          if ($code -eq 0) { throw "expected install.ps1 to stop when run as administrator" }
+          if ($out -notmatch "not as Administrator") { throw "the Administrator hint is missing" }
+          if (Test-Path (Join-Path $env:APPDATA "Spotify")) { throw "it changed something before stopping" }
           exit 0
 
-      # From here, let Spicetify run as administrator with its own --bypass-admin flag. A PowerShell
-      # function named spicetify takes precedence over spicetify.exe, so install.ps1 itself is unchanged.
-      - name: Run install.ps1 like the README one-liner (iex in Windows PowerShell 5.1)
+      # CI runs as administrator. runas /trustlevel:0x20000 starts install.ps1 with administrator
+      # rights dropped, like a PowerShell opened normally. It runs in its own window, so it writes a
+      # transcript and an exit code to files that this step waits for.
+      - name: Fresh machine, install.ps1 as a normal user (installs Spotify, Spicetify, Lyusic)
         shell: powershell
         run: |
-          $PSVersionTable.PSVersion
-          function spicetify { & (Join-Path $env:LOCALAPPDATA "spicetify\spicetify.exe") --bypass-admin @args }
-          Get-Content .\install.ps1 -Raw | Invoke-Expression
+          $ci = "C:\lyusic-ci"; New-Item -ItemType Directory -Force $ci | Out-Null
+          @"
+          `$ErrorActionPreference = 'Continue'
+          Start-Transcript -Path '$ci\run1.log' | Out-Null
+          `$code = 0
+          try { Get-Content '$pwd\install.ps1' -Raw | Invoke-Expression } catch { Write-Host "INSTALL FAILED: `$_"; `$code = 1 }
+          Stop-Transcript | Out-Null
+          Set-Content -Path '$ci\run1.exit' -Value `$code
+          "@ | Set-Content "$ci\run1.ps1"
+          runas /trustlevel:0x20000 "powershell -NoProfile -ExecutionPolicy Bypass -File $ci\run1.ps1"
+          for ($i = 0; $i -lt 600 -and -not (Test-Path "$ci\run1.exit"); $i++) { Start-Sleep 2 }
+          if (Test-Path "$ci\run1.log") { Get-Content "$ci\run1.log" } else { Write-Host "no transcript" }
+          if (-not (Test-Path "$ci\run1.exit")) { throw "install.ps1 did not finish within 20 minutes" }
+          if ((Get-Content "$ci\run1.exit").Trim() -ne "0") { throw "install.ps1 failed" }
+          Write-Host ("Spotify version: " + (Get-Item (Join-Path $env:APPDATA "Spotify\Spotify.exe")).VersionInfo.ProductVersion)
 
-      - name: Run it again (the update path)
+      - name: Run it again as a normal user (the update path)
         shell: powershell
         run: |
-          function spicetify { & (Join-Path $env:LOCALAPPDATA "spicetify\spicetify.exe") --bypass-admin @args }
-          Get-Content .\install.ps1 -Raw | Invoke-Expression
+          $ci = "C:\lyusic-ci"
+          (Get-Content "$ci\run1.ps1" -Raw) -replace 'run1', 'run2' | Set-Content "$ci\run2.ps1"
+          runas /trustlevel:0x20000 "powershell -NoProfile -ExecutionPolicy Bypass -File $ci\run2.ps1"
+          for ($i = 0; $i -lt 600 -and -not (Test-Path "$ci\run2.exit"); $i++) { Start-Sleep 2 }
+          if (Test-Path "$ci\run2.log") { Get-Content "$ci\run2.log" } else { Write-Host "no transcript" }
+          if (-not (Test-Path "$ci\run2.exit")) { throw "install.ps1 did not finish within 20 minutes" }
+          if ((Get-Content "$ci\run2.exit").Trim() -ne "0") { throw "install.ps1 failed on the second run" }
 
       - name: Check that Spotify loads Lyusic, once, from the latest release
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          function spicetify { & (Join-Path $env:LOCALAPPDATA "spicetify\spicetify.exe") --bypass-admin @args }
-          $ext = (spicetify config extensions | Select-Object -Last 1).Trim()
+          $spicetify = Join-Path $env:LOCALAPPDATA "spicetify\spicetify.exe"
+          if (-not (Test-Path $spicetify)) { throw "install.ps1 did not install Spicetify" }
+          $userPath = [Environment]::GetEnvironmentVariable("PATH", "User")
+          if (($userPath -split ';') -notcontains (Split-Path $spicetify)) { throw "Spicetify is not on the user's PATH" }
+          # Read-only query; --bypass-admin only because this step runs as administrator.
+          $ext = (& $spicetify --bypass-admin config extensions | Select-Object -Last 1).Trim()
           Write-Host "extensions = '$ext'"
           if ($ext -ne "lyusic.js") { throw "expected exactly lyusic.js in the extension list, got '$ext'" }
 
@@ -109,4 +89,5 @@ jobs:
           $latest = Join-Path $env:TEMP "latest-lyusic.js"
           Invoke-WebRequest -UseBasicParsing "https://github.com/surfer05/lyusic/releases/latest/download/lyusic.js" -OutFile $latest
           if ((Get-FileHash $installed).Hash -ne (Get-FileHash $latest).Hash) { throw "installed lyusic.js differs from the latest release" }
+          Write-Host ("Spotify version: " + (Get-Item (Join-Path $env:APPDATA "Spotify\Spotify.exe")).VersionInfo.ProductVersion)
           Write-Host "OK: Spotify loads lyusic.js, listed once, same bytes as the latest release"

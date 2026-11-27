@@ -9,13 +9,16 @@ with the whole song as context, and then saved on your computer.
 
 ## Install
 
-You need the normal Spotify desktop app from spotify.com. Spicetify does not work with the Microsoft Store version.
-
-**Windows**, in PowerShell. Open it normally, **not** "Run as administrator": Spicetify's installer stops when run as administrator.
+**Windows**: open PowerShell (normally, not "Run as administrator") and paste:
 
 ```powershell
 iwr -useb https://raw.githubusercontent.com/surfer05/lyusic/main/install.ps1 | iex
 ```
+
+It sets up everything itself: the Spotify app if you don't have it, Spicetify, and Lyusic.
+Lyusic can't load into Spotify from the Microsoft Store, so if you have that one, the installer asks
+before replacing it with the spotify.com app. Your account, playlists and likes stay; you sign in
+again, and downloaded songs need downloading again.
 
 **Mac**, in Terminal:
 
@@ -26,7 +29,7 @@ curl -fsSL https://raw.githubusercontent.com/surfer05/lyusic/main/install.sh | s
 Then:
 
 1. Get a free key at [console.groq.com/keys](https://console.groq.com/keys).
-2. In Spotify, open the profile menu (top right), choose **Lyusic**, paste the key, and press **Save**.
+2. In Spotify, press **Ctrl+Shift+L** (Cmd+Shift+L on Mac), or open the profile menu and choose **Lyusic**. Paste the key and press **Save**.
 3. Play a song and open the lyrics.
 
 ## Updating, and after Spotify updates
