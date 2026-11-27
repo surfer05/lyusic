@@ -33,7 +33,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: cd app && npm ci && node scripts/prepare.mjs win x64 && npx --no-install electron-builder --win --x64 --publish never
+      - shell: bash
+        run: |
+          set -euxo pipefail
+          cd app && npm ci
+          node scripts/prepare.mjs win x64
+          node node_modules/electron-builder/cli.js --win --x64 --publish never
+          test -f release/Lyusic-Setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -47,7 +53,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: cd app && npm ci && node scripts/prepare.mjs mac arm64 && node scripts/prepare.mjs mac x64 && npx --no-install electron-builder --mac --publish never
+      - shell: bash
+        run: |
+          set -euxo pipefail
+          cd app && npm ci
+          node scripts/prepare.mjs mac arm64
+          node scripts/prepare.mjs mac x64
+          node node_modules/electron-builder/cli.js --mac --publish never
+          ls release/*.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: mac

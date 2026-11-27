@@ -34,10 +34,17 @@ jobs:
 
       - name: Build Lyusic-Setup.exe
         working-directory: app
+        shell: bash
+        env:
+          DEBUG: electron-builder
         run: |
-          node scripts/prepare.mjs win x64; if ($LASTEXITCODE) { Write-Host "prepare exit $LASTEXITCODE"; exit 1 }
-          npx --no-install electron-builder --win --x64 --publish never; Write-Host "electron-builder exit $LASTEXITCODE"; if ($LASTEXITCODE) { exit 1 }
-          Get-Item release\Lyusic-Setup.exe | Format-Table Name, Length
+          set -euxo pipefail
+          node --version
+          ls node_modules/electron-builder/cli.js
+          node scripts/prepare.mjs win x64
+          node node_modules/electron-builder/cli.js --win --x64 --publish never
+          ls -la release
+          test -f release/Lyusic-Setup.exe
 
       - uses: actions/upload-artifact@v4
         with:
