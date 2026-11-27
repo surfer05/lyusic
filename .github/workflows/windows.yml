@@ -21,9 +21,26 @@ jobs:
       - run: npm ci
       - run: npm test
 
+      # Spotify's installer refuses to run as administrator, and CI runs as administrator,
+      # so start it with administrator rights dropped. It installs per user into %APPDATA%\Spotify.
       - name: Install Spotify
         shell: powershell
-        run: choco install spotify -y --no-progress
+        run: |
+          $setup = Join-Path $env:TEMP "SpotifyFullSetup.exe"
+          Invoke-WebRequest -UseBasicParsing https://download.scdn.co/SpotifyFullSetup.exe -OutFile $setup
+          runas /trustlevel:0x20000 "$setup /silent"
+          Write-Host "runas exit code: $LASTEXITCODE"
+          $spa = Join-Path $env:APPDATA "Spotify\Apps\xpui.spa"
+          for ($i = 0; $i -lt 120 -and -not (Test-Path $spa); $i++) { Start-Sleep 2 }
+          if (-not (Test-Path $spa)) {
+            Get-Process | Where-Object { $_.Name -like "*potify*" } | Format-Table Name, Id
+            Get-ChildItem $env:APPDATA | Format-Table Name
+            throw "Spotify did not install: no $spa"
+          }
+          # Let the installer finish and Spotify start once (that writes its prefs file), then close it.
+          Start-Sleep 30
+          Get-Process Spotify -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-ChildItem (Join-Path $env:APPDATA "Spotify") | Format-Table Name, Length
 
       - name: Spotify's prefs file (a real user has it from their first launch)
         shell: powershell
