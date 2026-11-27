@@ -16,7 +16,15 @@ if ! command -v spicetify >/dev/null 2>&1; then
 fi
 
 # Spicetify's own config folder; its first run may print a setup line before the path.
-EXT_DIR="$(spicetify path userdata | tail -n 1)/Extensions"
+# When Spicetify refuses to run (it does under sudo), the last line is its message instead.
+USER_DATA="$(spicetify path userdata 2>&1 | tail -n 1)"
+if [ ! -d "$USER_DATA" ]; then
+    echo "Spicetify could not run:"
+    spicetify path userdata || true
+    echo "Run this without sudo. Lyusic was not installed."
+    exit 1
+fi
+EXT_DIR="$USER_DATA/Extensions"
 mkdir -p "$EXT_DIR"
 if [ -n "$1" ] && [ -f "$1" ]; then
     echo "Installing local $1..."
@@ -32,4 +40,4 @@ spicetify config extensions lyusic.js
 
 echo "Applying to Spotify..."
 spicetify apply || spicetify backup apply
-echo "Done. In Spotify open the profile menu (top right) -> Lyusic and paste your Groq key."
+echo "Done. In Spotify press Cmd+Shift+L (or profile menu -> Lyusic) and paste your Groq key."

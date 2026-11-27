@@ -61,20 +61,40 @@ jobs:
           Expand-Archive $zip -DestinationPath $dir -Force
           Add-Content $env:GITHUB_PATH $dir
 
+      # CI runs as administrator, which Spicetify refuses. A real user opening PowerShell as
+      # administrator hits the same wall, so check install.ps1 stops there with a clear message.
+      - name: As administrator, install.ps1 stops with a clear message
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          $out = & powershell -NoProfile -Command "Get-Content .\install.ps1 -Raw | Invoke-Expression" 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -eq 0) { throw "expected install.ps1 to stop when Spicetify refuses to run" }
+          if ($out -notmatch "opened as Administrator") { throw "the Administrator hint is missing" }
+          if ($out -match "Illegal characters") { throw "still fails with the old path error" }
+          exit 0
+
+      # From here, let Spicetify run as administrator with its own --bypass-admin flag. A PowerShell
+      # function named spicetify takes precedence over spicetify.exe, so install.ps1 itself is unchanged.
       - name: Run install.ps1 like the README one-liner (iex in Windows PowerShell 5.1)
         shell: powershell
         run: |
           $PSVersionTable.PSVersion
+          function spicetify { & (Join-Path $env:LOCALAPPDATA "spicetify\spicetify.exe") --bypass-admin @args }
           Get-Content .\install.ps1 -Raw | Invoke-Expression
 
       - name: Run it again (the update path)
         shell: powershell
-        run: Get-Content .\install.ps1 -Raw | Invoke-Expression
+        run: |
+          function spicetify { & (Join-Path $env:LOCALAPPDATA "spicetify\spicetify.exe") --bypass-admin @args }
+          Get-Content .\install.ps1 -Raw | Invoke-Expression
 
       - name: Check that Spotify loads Lyusic, once, from the latest release
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
+          function spicetify { & (Join-Path $env:LOCALAPPDATA "spicetify\spicetify.exe") --bypass-admin @args }
           $ext = (spicetify config extensions | Select-Object -Last 1).Trim()
           Write-Host "extensions = '$ext'"
           if ($ext -ne "lyusic.js") { throw "expected exactly lyusic.js in the extension list, got '$ext'" }
