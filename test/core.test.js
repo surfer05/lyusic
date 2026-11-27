@@ -187,3 +187,35 @@ test("callGroq: the request does not ask Groq to validate JSON itself", async ()
     assert.equal(body.response_format, undefined);
     assert.equal(body.model, "openai/gpt-oss-120b");
 });
+
+test("callGroq: a per-minute rate limit waits as long as Groq says and then succeeds", async () => {
+    const msg = "Rate limit reached for model `openai/gpt-oss-120b` ... tokens per minute (TPM): Limit 8000, Used 5819, Requested 4312. Please try again in 0.05s.";
+    let firstAt, secondAt;
+    await withGroq((sent, n) => {
+        if (n === 1) { firstAt = Date.now(); return { status: 429, error: { message: msg } }; }
+        secondAt = Date.now();
+        return { content: reply(sent) };
+    }, async sent => {
+        const map = await lyusic.callGroq(["ایک"], {}, "gsk_x");
+        assert.equal(map.size, 1);
+        assert.equal(sent.length, 2);
+        assert.ok(secondAt - firstAt >= 50, "waited at least what Groq asked");
+    });
+});
+
+test("callGroq: rate limits are retried up to 4 times before giving up", async () => {
+    await withGroq(() => ({ status: 429, error: { message: "Please try again in 0.01s." } }), async sent => {
+        await assert.rejects(lyusic.callGroq(["ایک"], {}, "gsk_x"), e => e.transient === true && e.status === 429);
+        assert.equal(sent.length, 5);
+    });
+});
+
+test("callGroq: a daily limit (a long wait) is not retried; it says how long to pause", async () => {
+    await withGroq(() => ({ status: 429, error: { message: "Rate limit reached ... tokens per day (TPD) ... Please try again in 7m12.5s." } }), async sent => {
+        await assert.rejects(lyusic.callGroq(["ایک"], {}, "gsk_x"), e => e.pauseMs === (7 * 60 + 12.5) * 1000 && !e.transient);
+        assert.equal(sent.length, 1);
+    });
+    await withGroq(() => ({ status: 429, headers: { "retry-after": "3600" }, error: { message: "x" } }), async () => {
+        await assert.rejects(lyusic.callGroq(["ایک"], {}, "gsk_x"), e => e.pauseMs === 3600 * 1000);
+    });
+});

@@ -193,15 +193,36 @@
         return out;
     }
 
+    // Groq's free tier allows 8,000 tokens a minute for this model and a 60-line part is ~4,300, so a
+    // rate limit is normal: wait as long as Groq says (up to a minute), up to RATE_LIMIT_TRIES times.
+    const RATE_LIMIT_TRIES = 4;
+    const RATE_LIMIT_MAX_WAIT = 65_000;
+
     async function withRetry(fn) {
-        for (let attempt = 0; ; attempt++) {
+        let limited = 0, other = 0;
+        for (;;) {
             try {
                 return await fn();
             } catch (e) {
-                if (!e.transient || attempt >= RETRY_WAITS.length) throw e;
-                await sleepMs(Math.min(e.retryAfterMs ?? RETRY_WAITS[attempt], 30_000));
+                if (!e.transient) throw e;
+                if (e.status === 429) {
+                    if (++limited > RATE_LIMIT_TRIES) throw e;
+                    await sleepMs(Math.min(e.retryAfterMs ?? 5000, RATE_LIMIT_MAX_WAIT) + 500);
+                } else {
+                    if (other >= RETRY_WAITS.length) throw e;
+                    await sleepMs(RETRY_WAITS[other++]);
+                }
             }
         }
+    }
+
+    /** How long Groq asks us to wait: the retry-after header, or "try again in 1m2.5s" in its message. */
+    function groqWaitMs(res, message) {
+        const after = Number(res.headers?.get?.("retry-after"));
+        if (Number.isFinite(after) && after > 0) return after * 1000;
+        const m = /try again in (?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?/i.exec(message || "");
+        if (!m || !(m[1] || m[2] || m[3])) return null;
+        return ((Number(m[1] || 0) * 60 + Number(m[2] || 0)) * 60 + Number(m[3] || 0)) * 1000;
     }
 
     async function askGroq(lines, meta, key) {
@@ -236,10 +257,18 @@
                 throw e;
             }
             const e = new Error(`Groq error ${res.status}${detail ? `: ${detail}` : ""}`);
-            if (res.status === 429 || res.status >= 500) {
+            e.status = res.status;
+            if (res.status === 429) {
+                const wait = groqWaitMs(res, detail);
+                if (wait !== null && wait > RATE_LIMIT_MAX_WAIT) {
+                    // A daily limit (or a long block): pause everything until then, no retries.
+                    e.pauseMs = wait;
+                } else {
+                    e.transient = true;
+                    if (wait !== null) e.retryAfterMs = wait;
+                }
+            } else if (res.status >= 500) {
                 e.transient = true;
-                const after = Number(res.headers?.get?.("retry-after"));
-                if (Number.isFinite(after) && after > 0) e.retryAfterMs = after * 1000;
             }
             throw e;
         }
@@ -336,9 +365,12 @@
     // then left alone until it is played again. Only a wrong key, or the last failure, says anything.
     const SONG_RETRY_WAITS = [RETRY_MS, 2 * 60_000];
     let keyComplaintShown = false;
+    let pausedUntil = 0; // Groq's daily limit: no requests at all until then
+    let pauseShown = false;
 
     function ensureTranslation(me) {
         if (me.result || me.pending || !me.lines.length) return;
+        if (Date.now() < pausedUntil) return;
         if (me.gaveUp || (me.retryAt && Date.now() < me.retryAt)) return;
         if (me.lang === "en" && looksEnglish(me.lines)) { me.result = new Map(); return; }
         const key = localStorage.getItem(KEY_STORE);
@@ -354,6 +386,17 @@
                     me.gaveUp = true; // until the key changes (Save clears it)
                     if (!keyComplaintShown) Spicetify.showNotification(`Lyusic: ${err.message}`, true);
                     keyComplaintShown = true;
+                    return;
+                }
+                if (err.pauseMs) {
+                    pausedUntil = Date.now() + err.pauseMs;
+                    me.failures = 0;
+                    if (!pauseShown) {
+                        const at = new Date(pausedUntil).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+                        Spicetify.showNotification(`Lyusic: Groq's free limit is used up for now. Translations continue at ${at}.`);
+                        pauseShown = true;
+                    }
+                    setTimeout(() => { pauseShown = false; if (cur) schedule(); }, err.pauseMs + 1000);
                     return;
                 }
                 const wait = SONG_RETRY_WAITS[me.failures - 1];
