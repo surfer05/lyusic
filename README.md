@@ -11,7 +11,7 @@ with the whole song as context, and then saved on your computer.
 
 You need the normal Spotify desktop app from spotify.com. Spicetify does not work with the Microsoft Store version.
 
-**Windows**, in PowerShell:
+**Windows**, in PowerShell. Open it normally, **not** "Run as administrator": Spicetify's installer stops when run as administrator.
 
 ```powershell
 iwr -useb https://raw.githubusercontent.com/surfer05/lyusic/main/install.ps1 | iex

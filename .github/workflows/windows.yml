@@ -1,0 +1,74 @@
+name: windows
+
+# Runs the Windows install the way a Windows user does, on a real Windows machine:
+# Spotify installed, install.ps1 run in Windows PowerShell 5.1, then checks that the
+# patched Spotify actually loads lyusic.js. (It cannot log in to Spotify, so it does not
+# show lyrics; that part is the same lyusic.js the Mac runs.)
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+
+      - name: Install Spotify
+        shell: powershell
+        run: choco install spotify -y --no-progress
+
+      - name: Spotify's prefs file (a real user has it from their first launch)
+        shell: powershell
+        run: |
+          $prefs = Join-Path $env:APPDATA "Spotify\prefs"
+          if (-not (Test-Path $prefs)) { New-Item -ItemType File -Force $prefs | Out-Null }
+          Get-ChildItem (Join-Path $env:APPDATA "Spotify") | Select-Object -First 15 Name
+
+      # Spicetify's own installer refuses to run as administrator, and CI runs as administrator,
+      # so put spicetify.exe where that installer would. install.ps1 then skips that step.
+      - name: Install Spicetify CLI
+        shell: powershell
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA "spicetify"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $zip = Join-Path $env:TEMP "spicetify.zip"
+          Invoke-WebRequest -UseBasicParsing "https://github.com/spicetify/cli/releases/download/v2.46.7/spicetify-2.46.7-windows-x64.zip" -OutFile $zip
+          Expand-Archive $zip -DestinationPath $dir -Force
+          Add-Content $env:GITHUB_PATH $dir
+
+      - name: Run install.ps1 like the README one-liner (iex in Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion
+          Get-Content .\install.ps1 -Raw | Invoke-Expression
+
+      - name: Run it again (the update path)
+        shell: powershell
+        run: Get-Content .\install.ps1 -Raw | Invoke-Expression
+
+      - name: Check that Spotify loads Lyusic, once, from the latest release
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ext = (spicetify config extensions | Select-Object -Last 1).Trim()
+          Write-Host "extensions = '$ext'"
+          if ($ext -ne "lyusic.js") { throw "expected exactly lyusic.js in the extension list, got '$ext'" }
+
+          $xpui = Join-Path $env:APPDATA "Spotify\Apps\xpui"
+          $installed = Join-Path $xpui "extensions\lyusic.js"
+          if (-not (Test-Path $installed)) { throw "Spotify has no extensions\lyusic.js at $installed" }
+          $index = Get-Content (Join-Path $xpui "index.html") -Raw
+          if ($index -notmatch "extensions/lyusic.js") { throw "index.html does not load lyusic.js" }
+
+          $latest = Join-Path $env:TEMP "latest-lyusic.js"
+          Invoke-WebRequest -UseBasicParsing "https://github.com/surfer05/lyusic/releases/latest/download/lyusic.js" -OutFile $latest
+          if ((Get-FileHash $installed).Hash -ne (Get-FileHash $latest).Hash) { throw "installed lyusic.js differs from the latest release" }
+          Write-Host "OK: Spotify loads lyusic.js, listed once, same bytes as the latest release"
