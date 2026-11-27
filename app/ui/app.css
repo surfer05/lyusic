@@ -1,0 +1,38 @@
+:root {
+    --bg: #121212; --panel: #1e1e1e; --text: #f2f2f2; --muted: #a7a7a7; --line: #3a3a3a;
+    --green: #1ed760; --green-ink: #000; --red: #ff6b6b;
+    color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 15px/1.5 -apple-system, "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+main { padding: 36px 40px; display: flex; flex-direction: column; gap: 28px; }
+h1 { margin: 0; font-size: 34px; letter-spacing: -0.02em; }
+h2 { margin: 0 0 4px; font-size: 20px; }
+p { margin: 0; }
+.lede { color: var(--muted); margin-top: 6px; }
+.screen { display: flex; flex-direction: column; gap: 14px; }
+.screen[hidden] { display: none; }
+label { font-weight: 700; }
+input { width: 100%; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--text); font: inherit; outline: none; }
+input:focus { border-color: var(--green); }
+input.invalid { border-color: var(--red); }
+.hint, .muted { color: var(--muted); font-size: 13px; }
+.status { color: var(--green); font-size: 13px; }
+a { color: var(--green); }
+button { padding: 13px 18px; border-radius: 999px; border: 0; font: inherit; font-weight: 700; cursor: pointer; }
+button.primary { background: var(--green); color: var(--green-ink); }
+button.primary:hover { filter: brightness(1.08); }
+button.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); }
+ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+ol li { padding-left: 28px; position: relative; color: var(--text); }
+ol li::before { content: ""; position: absolute; left: 4px; top: 5px; width: 12px; height: 12px; border-radius: 50%;
+    border: 2px solid var(--green); border-right-color: transparent; animation: spin 0.9s linear infinite; }
+ol li.done { color: var(--muted); }
+ol li.done::before { content: "✓"; border: 0; animation: none; color: var(--green); top: 0; width: auto; height: auto; }
+details { color: var(--muted); font-size: 13px; }
+pre { white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow: auto; background: var(--panel);
+    padding: 10px; border-radius: 8px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { ol li::before { animation: none; } }

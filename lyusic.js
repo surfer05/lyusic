@@ -11,11 +11,12 @@
 (function lyusic() {
     "use strict";
 
-    const VERSION = "0.1.1";
+    const VERSION = "0.2.0";
     const MODEL = "openai/gpt-oss-120b";
     const ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
     const KEY_STORE = "lyusic:key";
     const SETTINGS_STORE = "lyusic:settings";
+    const PRESET_STORE = "lyusic:preset-applied";
     const CACHE_INDEX = "lyusic:cache-index";
     const CACHE_PREFIX = "lyusic:cache:";
     const CACHE_MAX = 300;
@@ -412,6 +413,13 @@
         new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true, characterData: true });
         onSong();
         console.log(`[lyusic] ${VERSION} ready`);
+        // A key typed into the Lyusic app is written in front of this file as LYUSIC_PRESET_KEY.
+        // Take it whenever it is new, so changing the key in the app wins over an old one here.
+        const preset = typeof window.LYUSIC_PRESET_KEY === "string" ? window.LYUSIC_PRESET_KEY.trim() : "";
+        if (preset && preset !== localStorage.getItem(PRESET_STORE)) {
+            localStorage.setItem(KEY_STORE, preset);
+            localStorage.setItem(PRESET_STORE, preset);
+        }
         if (!localStorage.getItem(KEY_STORE)) {
             Spicetify.showNotification("Lyusic is on. Add your Groq key: profile menu → Lyusic, or Cmd/Ctrl+Shift+L");
         }

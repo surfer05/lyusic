@@ -62,3 +62,26 @@ test("lyusic.js on a Spotify-like page", async () => {
     assert.equal(modal.querySelector('[name="key"]').value, "gsk_test");
     dom.window.close();
 });
+
+// The Lyusic app writes the key in front of lyusic.js as LYUSIC_PRESET_KEY.
+test("a key from the Lyusic app reaches Spotify, once per new key", async () => {
+    const src = fs.readFileSync(path.join(__dirname, "..", "lyusic.js"), "utf8");
+    const stub = `window.Spicetify = { Player: { data: null, addEventListener() {} }, Platform: {}, CosmosAsync: {},
+        PopupModal: { display() {}, hide() {} }, showNotification() {} };`;
+    // `stored`: what Spotify already had in localStorage before this start.
+    async function startWith(preset, stored) {
+        const before = Object.entries(stored).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join("");
+        const dom = new JSDOM(`<!doctype html><body><script>localStorage.clear();${before}${stub}</script>`
+            + `<script>window.LYUSIC_PRESET_KEY = ${JSON.stringify(preset)};</script><script>${src}</script></body>`,
+            { url: "https://xpui.app.spotify.com/", runScripts: "dangerously" });
+        await new Promise(r => setTimeout(r, 500));
+        const key = dom.window.localStorage.getItem("lyusic:key");
+        dom.window.close();
+        return key;
+    }
+    assert.equal(await startWith("gsk_from_app", {}), "gsk_from_app", "first start takes the key");
+    assert.equal(await startWith("gsk_from_app", { "lyusic:key": "gsk_changed_in_spotify", "lyusic:preset-applied": "gsk_from_app" }),
+        "gsk_changed_in_spotify", "the same key from the app does not undo a change made in Spotify");
+    assert.equal(await startWith("gsk_new_in_app", { "lyusic:key": "gsk_changed_in_spotify", "lyusic:preset-applied": "gsk_from_app" }),
+        "gsk_new_in_app", "a new key typed into the app wins");
+});

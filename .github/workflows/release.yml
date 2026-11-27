@@ -1,5 +1,6 @@
 name: release
 
+# On a v* tag: test, build the Windows and Mac apps, and publish them with lyusic.js.
 on:
   push:
     tags: ["v*"]
@@ -8,20 +9,63 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci
-      - run: npm test
-      - name: Check the tag matches the version in lyusic.js
+      - run: npm ci && npm test
+      - run: cd app && npm ci && npm test
+      - name: The tag, lyusic.js and the app agree on the version
         run: |
           v=$(sed -n 's/.*const VERSION = "\(.*\)";.*/\1/p' lyusic.js)
-          test "v$v" = "$GITHUB_REF_NAME" || { echo "lyusic.js says $v, tag is $GITHUB_REF_NAME"; exit 1; }
+          a=$(node -p 'require("./app/package.json").version')
+          test "v$v" = "$GITHUB_REF_NAME" && test "v$a" = "$GITHUB_REF_NAME" \
+            || { echo "lyusic.js says $v, app says $a, tag is $GITHUB_REF_NAME"; exit 1; }
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cd app && npm ci && npm run dist:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: app/release/Lyusic-Setup.exe
+
+  mac:
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cd app && npm ci && npm run dist:mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: app/release/*.dmg
+
+  publish:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" lyusic.js install.ps1 install.sh --generate-notes --title "Lyusic $GITHUB_REF_NAME"
+        run: |
+          ls -la out
+          gh release create "$GITHUB_REF_NAME" out/Lyusic-Setup.exe out/*.dmg lyusic.js install.sh \
+            --generate-notes --title "Lyusic $GITHUB_REF_NAME"

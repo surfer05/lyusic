@@ -1,0 +1,21 @@
+{
+    "name": "lyusic",
+    "productName": "Lyusic",
+    "version": "0.2.0",
+    "description": "Spotify lyrics in Latin letters and English",
+    "main": "main.js",
+    "private": true,
+    "author": "Lyusic",
+    "license": "MIT",
+    "scripts": {
+        "prepare-resources": "node scripts/prepare.mjs",
+        "start": "node scripts/prepare.mjs --dev && electron .",
+        "test": "node --test test/*.test.js",
+        "dist:win": "node scripts/prepare.mjs win x64 && electron-builder --win --x64 --publish never",
+        "dist:mac": "node scripts/prepare.mjs mac arm64 && node scripts/prepare.mjs mac x64 && electron-builder --mac --publish never"
+    },
+    "devDependencies": {
+        "electron": "^33.4.11",
+        "electron-builder": "^25.1.8"
+    }
+}

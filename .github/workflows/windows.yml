@@ -1,93 +1,89 @@
 name: windows
 
-# The Windows install, end to end, on a fresh Windows machine with no Spotify and no Spicetify:
-# install.ps1 runs as a normal (non-administrator) user, the way a Windows user runs it, and has to
-# install Spotify, install Spicetify and load Lyusic by itself. Then it runs again (the update
-# path), and the patched Spotify is checked. It cannot sign in to Spotify, so it does not show
-# lyrics; that part is the same lyusic.js the Mac runs.
+# The Windows app, end to end, on a fresh Windows machine (no Spotify, no Spicetify), as a normal
+# user the way people run it:
+#   build Lyusic-Setup.exe → install it → the app installs Spotify, Spicetify and Lyusic with a key
+#   → a Spotify update undoes Lyusic → the background repair puts it back.
+# It cannot sign in to Spotify, so it does not show lyrics; that part is the lyusic.js the Mac runs.
+# The Microsoft Store case cannot run here: Windows Server has no Store.
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
 jobs:
-  install:
+  app:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci
-      - run: npm test
 
-      - name: As administrator, install.ps1 stops at once with a clear message
-        shell: powershell
+      - name: Tests
         run: |
-          $ErrorActionPreference = "Continue"
-          $out = & powershell -NoProfile -Command "Get-Content .\install.ps1 -Raw | Invoke-Expression" 2>&1 | Out-String
-          $code = $LASTEXITCODE
-          Write-Host $out
-          if ($code -eq 0) { throw "expected install.ps1 to stop when run as administrator" }
-          if ($out -notmatch "not as Administrator") { throw "the Administrator hint is missing" }
-          if (Test-Path (Join-Path $env:APPDATA "Spotify")) { throw "it changed something before stopping" }
-          exit 0
+          npm ci; if ($LASTEXITCODE) { exit 1 }
+          npm test; if ($LASTEXITCODE) { exit 1 }
+          cd app
+          npm ci; if ($LASTEXITCODE) { exit 1 }
+          npm test; if ($LASTEXITCODE) { exit 1 }
 
-      # CI runs as administrator. runas /trustlevel:0x20000 starts install.ps1 with administrator
-      # rights dropped, like a PowerShell opened normally. It runs in its own window, so it writes a
-      # transcript and an exit code to files that this step waits for.
-      - name: Fresh machine, install.ps1 as a normal user (installs Spotify, Spicetify, Lyusic)
-        shell: powershell
+      - name: Build Lyusic-Setup.exe
+        working-directory: app
         run: |
-          $ci = "C:\lyusic-ci"; New-Item -ItemType Directory -Force $ci | Out-Null
-          @"
-          `$ErrorActionPreference = 'Continue'
-          Start-Transcript -Path '$ci\run1.log' | Out-Null
-          `$code = 0
-          try { Get-Content '$pwd\install.ps1' -Raw | Invoke-Expression } catch { Write-Host "INSTALL FAILED: `$_"; `$code = 1 }
-          Stop-Transcript | Out-Null
-          Set-Content -Path '$ci\run1.exit' -Value `$code
-          "@ | Set-Content "$ci\run1.ps1"
-          runas /trustlevel:0x20000 "powershell -NoProfile -ExecutionPolicy Bypass -File $ci\run1.ps1"
-          for ($i = 0; $i -lt 600 -and -not (Test-Path "$ci\run1.exit"); $i++) { Start-Sleep 2 }
-          if (Test-Path "$ci\run1.log") { Get-Content "$ci\run1.log" } else { Write-Host "no transcript" }
-          if (-not (Test-Path "$ci\run1.exit")) { throw "install.ps1 did not finish within 20 minutes" }
-          if ((Get-Content "$ci\run1.exit").Trim() -ne "0") { throw "install.ps1 failed" }
-          Write-Host ("Spotify version: " + (Get-Item (Join-Path $env:APPDATA "Spotify\Spotify.exe")).VersionInfo.ProductVersion)
+          npm run dist:win; if ($LASTEXITCODE) { exit 1 }
+          Get-Item release\Lyusic-Setup.exe | Format-Table Name, Length
 
-      - name: Run it again as a normal user (the update path)
-        shell: powershell
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lyusic-Setup
+          path: app/release/Lyusic-Setup.exe
+
+      - name: Install the app (double-click equivalent, silent)
         run: |
-          $ci = "C:\lyusic-ci"
-          (Get-Content "$ci\run1.ps1" -Raw) -replace 'run1', 'run2' | Set-Content "$ci\run2.ps1"
-          runas /trustlevel:0x20000 "powershell -NoProfile -ExecutionPolicy Bypass -File $ci\run2.ps1"
-          for ($i = 0; $i -lt 600 -and -not (Test-Path "$ci\run2.exit"); $i++) { Start-Sleep 2 }
-          if (Test-Path "$ci\run2.log") { Get-Content "$ci\run2.log" } else { Write-Host "no transcript" }
-          if (-not (Test-Path "$ci\run2.exit")) { throw "install.ps1 did not finish within 20 minutes" }
-          if ((Get-Content "$ci\run2.exit").Trim() -ne "0") { throw "install.ps1 failed on the second run" }
+          .\app\scripts\ci-as-user.ps1 -Name setup -Command "start `"`" /wait `"$pwd\app\release\Lyusic-Setup.exe`" /S"
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter Lyusic.exe | Select-Object -First 1
+          if (-not $exe) { throw "Lyusic.exe was not installed" }
+          Write-Host "installed: $($exe.FullName)"
+          Set-Content C:\lyusic-ci\exe.txt $exe.FullName
 
-      - name: Check that Spotify loads Lyusic, once, from the latest release
-        shell: powershell
+      - name: Press Install (fresh machine, with a key)
         run: |
-          $ErrorActionPreference = "Stop"
-          $spicetify = Join-Path $env:LOCALAPPDATA "spicetify\spicetify.exe"
-          if (-not (Test-Path $spicetify)) { throw "install.ps1 did not install Spicetify" }
-          $userPath = [Environment]::GetEnvironmentVariable("PATH", "User")
-          if (($userPath -split ';') -notcontains (Split-Path $spicetify)) { throw "Spicetify is not on the user's PATH" }
-          # Read-only query; --bypass-admin only because this step runs as administrator.
-          $ext = (& $spicetify --bypass-admin config extensions | Select-Object -Last 1).Trim()
-          Write-Host "extensions = '$ext'"
-          if ($ext -ne "lyusic.js") { throw "expected exactly lyusic.js in the extension list, got '$ext'" }
+          $exe = (Get-Content C:\lyusic-ci\exe.txt).Trim()
+          $ok = $true
+          try { .\app\scripts\ci-as-user.ps1 -Name install -Minutes 25 -Command "start `"`" /wait `"$exe`" --headless-install --key=gsk_ci_test --result=C:\lyusic-ci\result.json" }
+          catch { $ok = $false; Write-Host $_ }
+          Write-Host "--- install.log"; Get-Content "$env:APPDATA\Lyusic\install.log" -ErrorAction SilentlyContinue
+          Write-Host "--- result"; Get-Content C:\lyusic-ci\result.json -ErrorAction SilentlyContinue
+          if (-not $ok) { throw "install failed" }
 
-          $xpui = Join-Path $env:APPDATA "Spotify\Apps\xpui"
-          $installed = Join-Path $xpui "extensions\lyusic.js"
-          if (-not (Test-Path $installed)) { throw "Spotify has no extensions\lyusic.js at $installed" }
-          $index = Get-Content (Join-Path $xpui "index.html") -Raw
-          if ($index -notmatch "extensions/lyusic.js") { throw "index.html does not load lyusic.js" }
+      - name: Check Spotify, Lyusic, the key, the repair task
+        run: |
+          $xpui = "$env:APPDATA\Spotify\Apps\xpui"
+          if ((Get-Content "$xpui\index.html" -Raw) -notmatch "extensions/lyusic.js") { throw "Spotify does not load lyusic.js" }
+          $ext = Get-Content "$xpui\extensions\lyusic.js" -Raw
+          if (-not $ext.StartsWith('window.LYUSIC_PRESET_KEY = "gsk_ci_test";')) { throw "the key is not in Spotify's lyusic.js" }
+          $want = (Select-String -Path lyusic.js -Pattern 'const VERSION = "([0-9.]+)"').Matches[0].Groups[1].Value
+          if ($ext -notmatch "const VERSION = `"$want`"") { throw "Spotify's lyusic.js is not version $want" }
+          if ((Get-Content "$env:APPDATA\spicetify\config-xpui.ini" -Raw) -notmatch "check_spicetify_update\s*=\s*0") { throw "Spicetify still checks GitHub for updates" }
+          $task = schtasks /Query /TN "\Lyusic\Repair" /XML | Out-String
+          if ($task -notmatch "--repair" -or $task -notmatch [regex]::Escape((Get-Content C:\lyusic-ci\exe.txt).Trim())) { throw "the repair task is missing or wrong:`n$task" }
+          Write-Host ("Spotify " + (Get-Item "$env:APPDATA\Spotify\Spotify.exe").VersionInfo.ProductVersion + " loads Lyusic $want with the key; repair task registered")
 
-          $latest = Join-Path $env:TEMP "latest-lyusic.js"
-          Invoke-WebRequest -UseBasicParsing "https://github.com/surfer05/lyusic/releases/latest/download/lyusic.js" -OutFile $latest
-          if ((Get-FileHash $installed).Hash -ne (Get-FileHash $latest).Hash) { throw "installed lyusic.js differs from the latest release" }
-          Write-Host ("Spotify version: " + (Get-Item (Join-Path $env:APPDATA "Spotify\Spotify.exe")).VersionInfo.ProductVersion)
-          Write-Host "OK: Spotify loads lyusic.js, listed once, same bytes as the latest release"
+      - name: A Spotify update undoes Lyusic; the background repair puts it back
+        run: |
+          $exe = (Get-Content C:\lyusic-ci\exe.txt).Trim()
+          $spicetify = Join-Path (Split-Path $exe) "resources\spicetify\spicetify.exe"
+          taskkill /IM Spotify.exe /T /F 2>$null | Out-Null
+          Start-Sleep 3
+          .\app\scripts\ci-as-user.ps1 -Name restore -Command "`"$spicetify`" -n restore"
+          if (Test-Path "$env:APPDATA\Spotify\Apps\xpui\index.html") { throw "restore did not unpatch Spotify" }
+          .\app\scripts\ci-as-user.ps1 -Name repair -Command "start `"`" /wait `"$exe`" --repair"
+          Write-Host "--- repair.log"; Get-Content "$env:APPDATA\Lyusic\repair.log"
+          if ((Get-Content "$env:APPDATA\Lyusic\repair.log" | Select-Object -Last 1) -notmatch "repaired$") { throw "repair did not run" }
+          if ((Get-Content "$env:APPDATA\Spotify\Apps\xpui\index.html" -Raw) -notmatch "extensions/lyusic.js") { throw "Spotify is still unpatched" }
+          Write-Host "OK: the background repair put Lyusic back"

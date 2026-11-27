@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'">
+<title>Lyusic</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main>
+    <header>
+        <h1>Lyusic</h1>
+        <p class="lede">Spotify lyrics you can read: every line in Latin letters, with English under it.</p>
+    </header>
+
+    <section id="loading" class="screen"><p class="muted">Looking for Spotify…</p></section>
+
+    <section id="setup" class="screen" hidden>
+        <label for="key">Your Groq key</label>
+        <input id="key" type="password" placeholder="gsk_…" autocomplete="off" spellcheck="false">
+        <p class="hint">Free at <a href="#" data-url="https://console.groq.com/keys">console.groq.com/keys</a>. <span id="key-saved" hidden>A key is saved; leave this empty to keep it.</span></p>
+        <button id="install" class="primary">Install</button>
+        <p class="hint" id="store-note" hidden>Your Spotify is the Microsoft Store version, which Windows locks. Install moves you to the regular Spotify app from spotify.com first: same account and playlists, you sign in once more.</p>
+        <p class="hint" id="restart-note">Spotify closes and opens again while Lyusic is added.</p>
+        <p class="status" id="patched-note" hidden>Lyusic is in your Spotify. Install again to change the key or repair it.</p>
+    </section>
+
+    <section id="working" class="screen" hidden>
+        <ol id="steps"></ol>
+        <p class="hint">This can take a few minutes the first time.</p>
+    </section>
+
+    <section id="done" class="screen" hidden>
+        <h2>Lyusic is on</h2>
+        <p>Sign in to Spotify if it asks, then play a song and open its lyrics.</p>
+        <p class="hint">When a Spotify update removes Lyusic, it puts itself back. You can close this window.</p>
+        <button id="close" class="primary">Close</button>
+    </section>
+
+    <section id="error" class="screen" hidden>
+        <h2>That didn't work</h2>
+        <p id="error-message"></p>
+        <details><summary>Details</summary><pre id="error-details"></pre></details>
+        <button id="retry" class="primary">Try again</button>
+    </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
