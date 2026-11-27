@@ -3,52 +3,47 @@
 Read Spotify lyrics you can't read. Under every lyric line, Lyusic shows the line in Latin letters
 (so Urdu reads like `pata nahi chala, hum badal gaye`) and an English translation.
 
-It runs inside the Spotify desktop app on Windows and Mac, through [Spicetify](https://spicetify.app).
-Translations come from Groq with your own free key. Each song is translated once, in one request,
-with the whole song as context, and then saved on your computer.
+It runs inside the Spotify desktop app on Windows and Mac. Translations come from Groq with your own
+free key. Each song is translated once, in one request, with the whole song as context, and then
+saved on your computer.
 
 ## Install
 
-**Windows**: open PowerShell (normally, not "Run as administrator") and paste:
+1. Download from the [latest release](https://github.com/surfer05/lyusic/releases/latest):
+   **Windows** `Lyusic-Setup.exe`; **Mac** `Lyusic-mac-arm64.dmg` (Apple silicon) or `Lyusic-mac-x64.dmg` (Intel).
+2. Open it. Windows says "Windows protected your PC" because the app is not signed: click
+   **More info**, then **Run anyway**. On a Mac, if it says it can't be opened, go to
+   System Settings → Privacy & Security and click **Open Anyway**.
+3. Paste a free key from [console.groq.com/keys](https://console.groq.com/keys) and click **Install**.
+4. Play a song in Spotify and open its lyrics.
 
-```powershell
-iwr -useb https://raw.githubusercontent.com/surfer05/lyusic/main/install.ps1 | iex
-```
+The app does the rest by itself: it installs Spotify if you don't have it, closes and reopens Spotify,
+and adds Lyusic. Spotify from the Microsoft Store can't load add-ons (Windows locks its folder), so
+the app moves you to the regular Spotify app from spotify.com first: same account and playlists, you
+sign in once more.
 
-It sets up everything itself: the Spotify app if you don't have it, Spicetify, and Lyusic.
-Lyusic can't load into Spotify from the Microsoft Store, so if you have that one, the installer asks
-before replacing it with the spotify.com app. Your account, playlists and likes stay; you sign in
-again, and downloaded songs need downloading again.
+When a Spotify update removes Lyusic, Lyusic puts itself back (it checks every few minutes), and it
+picks up new Lyusic versions by itself.
 
-**Mac**, in Terminal:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/surfer05/lyusic/main/install.sh | sh
-```
-
-Then:
-
-1. Get a free key at [console.groq.com/keys](https://console.groq.com/keys).
-2. In Spotify, press **Ctrl+Shift+L** (Cmd+Shift+L on Mac), or open the profile menu and choose **Lyusic**. Paste the key and press **Save**.
-3. Play a song and open the lyrics.
-
-## Updating, and after Spotify updates
-
-Run the same install command again. It gets the newest Lyusic and puts it back into Spotify.
-Spotify's own updates sometimes undo Spicetify. When Lyusic disappears, run the command again.
+To change the key, open the Lyusic app again, paste the new key and click **Install again**.
 
 ## Uninstall
 
-`spicetify restore` puts Spotify back the way it was.
+Uninstall Lyusic like any app, then run `spicetify restore` (it ships inside the app) to put Spotify back
+the way it was.
 
 ## Development
 
 ```sh
-npm test                               # unit tests
-GROQ_API_KEY=gsk_... node scripts/try.js  # live check against Groq with a few Urdu lines
-sh install.sh ./lyusic.js              # install your local copy into Spotify
+npm test                                   # lyusic.js: unit and page tests
+cd app && npm test                         # the app: install and repair flows
+GROQ_API_KEY=gsk_... node scripts/try.js   # live check against Groq with a few Urdu lines
+sh install.sh ./lyusic.js                  # Mac: put your local lyusic.js into Spotify directly
 ```
 
-Logs show in Spotify's DevTools console with the prefix `[lyusic]`. Run `spicetify enable-devtools`, then press Cmd/Ctrl+Shift+I.
+Logs show in Spotify's DevTools console with the prefix `[lyusic]` (`spicetify enable-devtools`, then
+Cmd/Ctrl+Shift+I). The app logs to `install.log` and `repair.log` in its data folder
+(`%APPDATA%\Lyusic` on Windows, `~/Library/Application Support/Lyusic` on Mac).
 
-Releases: tag `vX.Y.Z` and push it. The release workflow attaches `lyusic.js` and the two install scripts.
+The `windows` workflow builds `Lyusic-Setup.exe` and runs it end to end on a fresh Windows machine on
+every push. Releases: bump `VERSION` in `lyusic.js` and `app/package.json`, tag `vX.Y.Z`, push the tag.
