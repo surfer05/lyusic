@@ -72,16 +72,27 @@ function agentPlist(exePath) {
 `;
 }
 
+const RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+/**
+ * Returns how the repair was registered. Windows tries, in order: the full task (logon + every
+ * 5 minutes), Subline's fallback when Task Scheduler refuses that definition (every 5 minutes),
+ * and finally a run-at-sign-in entry in the user's own registry, which Windows always allows.
+ */
 async function register(exePath, workDir) {
     if (process.platform === "win32") {
         fs.mkdirSync(workDir, { recursive: true });
         const file = path.join(workDir, "repair-task.xml");
         // Task Scheduler wants UTF-16 with a byte-order mark.
         fs.writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(taskXml(exePath), "utf16le")]));
-        const r = await ex.run("schtasks", ["/Create", "/TN", TASK_NAME, "/XML", file, "/F"]);
+        const full = await ex.run("schtasks", ["/Create", "/TN", TASK_NAME, "/XML", file, "/F"]);
         fs.rmSync(file, { force: true });
-        if (r.code !== 0 || !(await isRegistered())) throw new Error(`Could not set up the background repair.\n${r.out}`);
-        return;
+        if (full.code === 0 && await isRegistered()) return "task";
+        const simple = await ex.run("schtasks", ["/Create", "/TN", TASK_NAME, "/TR", `"${exePath}" --repair`, "/SC", "MINUTE", "/MO", String(INTERVAL_MINUTES), "/F"]);
+        if (simple.code === 0 && await isRegistered()) return "simple task";
+        const run = await ex.run("reg", ["add", RUN_KEY, "/v", "Lyusic", "/t", "REG_SZ", "/d", `"${exePath}" --repair`, "/f"]);
+        if (run.code === 0) return "sign-in";
+        throw new Error(`Could not set up the background repair.\n${full.out}\n${simple.out}\n${run.out}`);
     }
     const dir = path.join(os.homedir(), "Library", "LaunchAgents");
     const file = path.join(dir, `${AGENT_LABEL}.plist`);
@@ -91,6 +102,7 @@ async function register(exePath, workDir) {
     await ex.run("launchctl", ["bootout", domain, file]); // replace an older one; fails harmlessly if none
     const r = await ex.run("launchctl", ["bootstrap", domain, file]);
     if (r.code !== 0 && !(await isRegistered())) throw new Error(`Could not set up the background repair.\n${r.out}`);
+    return "launch agent";
 }
 
 async function isRegistered() {

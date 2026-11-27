@@ -112,13 +112,16 @@ async function install(raw, { key } = {}, onStep = () => {}) {
     if (!spotify.isPatched(p)) throw new Error("Spotify does not show Lyusic after loading it. Open Lyusic again to retry.");
     saveState(ctx, { key: useKey, installedAt: Date.now() });
 
+    // Lyusic works from here on. The automatic repair is a bonus: a refusal must not fail the install.
+    let repair = null;
     if (ctx.exePath) {
         onStep("Turning on automatic repair…");
-        await helper.register(ctx.exePath, ctx.stateDir);
+        try { repair = await helper.register(ctx.exePath, ctx.stateDir); } catch (e) { repair = `failed: ${e.message}`; }
+        saveState(ctx, { repair });
     }
     onStep("Opening Spotify…");
     spotify.start(p);
-    return { done: true };
+    return { done: true, repair };
 }
 
 /** The background repair. Returns a short word for the log; never restarts Spotify mid-listening. */

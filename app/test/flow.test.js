@@ -39,7 +39,7 @@ function world({ store = false, installed = true, prefs = true, running = false,
         removeStore: async () => { s.calls.push("removeStore"); s.store = false; },
     };
     const spicetify = { patch: async (src, key) => { s.calls.push(`patch:${key}`); writePatch(withPresetKey(src, key)); } };
-    const helper = { register: async () => { s.calls.push("register"); } };
+    const helper = { register: async () => { s.calls.push("register"); if (s.refuseRepair) throw new Error("Access is denied."); return "task"; } };
     const ctx = { resourcesDir, stateDir: path.join(root, "state"), exePath: "C:\\Lyusic\\Lyusic.exe",
         platform: "win32", spotify, spicetify, helper, fetch: async () => ({ ok: false }) };
     return { ctx, s, p };
@@ -47,13 +47,13 @@ function world({ store = false, installed = true, prefs = true, running = false,
 
 test("Microsoft Store Spotify: Install moves it to the spotify.com app, then patches, repairs, opens", async () => {
     const { ctx, s } = world({ store: true, installed: false, prefs: false });
-    assert.deepEqual(await flow.install(ctx, { key: "gsk_a" }), { done: true });
+    assert.deepEqual(await flow.install(ctx, { key: "gsk_a" }), { done: true, repair: "task" });
     assert.deepEqual(s.calls, ["removeStore", "installDesktop", "firstRun", "quit", "patch:gsk_a", "register", "start"]);
 });
 
 test("Spotify from spotify.com: patches with the key and keeps the key for next time", async () => {
     const { ctx, s } = world({ running: true });
-    assert.deepEqual(await flow.install(ctx, { key: " gsk_b " }), { done: true });
+    assert.deepEqual(await flow.install(ctx, { key: " gsk_b " }), { done: true, repair: "task" });
     assert.deepEqual(s.calls, ["firstRun", "quit", "patch:gsk_b", "register", "start"]);
     s.calls.length = 0;
     await flow.install(ctx, { key: "" }); // "Install again" with the field left empty keeps the key
@@ -122,4 +122,14 @@ test("helpers: preset key, Spicetify's last line, task XML", () => {
     assert.match(xml, /<Command>C:\\Users\\a &amp; b\\Lyusic.exe<\/Command>/);
     assert.match(xml, /<Interval>PT5M<\/Interval>/);
     assert.match(xml, /<Arguments>--repair<\/Arguments>/);
+});
+
+test("a refused repair task never fails the install: Lyusic is already in Spotify", async () => {
+    const { ctx, s } = world();
+    s.refuseRepair = true;
+    const r = await flow.install(ctx, { key: "gsk_f" });
+    assert.equal(r.done, true);
+    assert.match(r.repair, /^failed: Access is denied/);
+    assert.deepEqual(s.calls, ["firstRun", "quit", "patch:gsk_f", "register", "start"]);
+    assert.equal(flow.loadState(ctx).key, "gsk_f");
 });

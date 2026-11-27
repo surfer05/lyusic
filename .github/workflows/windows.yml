@@ -78,9 +78,18 @@ jobs:
           $want = (Select-String -Path lyusic.js -Pattern 'const VERSION = "([0-9.]+)"').Matches[0].Groups[1].Value
           if ($ext -notmatch "const VERSION = `"$want`"") { throw "Spotify's lyusic.js is not version $want" }
           if ((Get-Content "$env:APPDATA\spicetify\config-xpui.ini" -Raw) -notmatch "check_spicetify_update\s*=\s*0") { throw "Spicetify still checks GitHub for updates" }
-          $task = schtasks /Query /TN "\Lyusic\Repair" /XML | Out-String
-          if ($task -notmatch "--repair" -or $task -notmatch [regex]::Escape((Get-Content C:\lyusic-ci\exe.txt).Trim())) { throw "the repair task is missing or wrong:`n$task" }
-          Write-Host ("Spotify " + (Get-Item "$env:APPDATA\Spotify\Spotify.exe").VersionInfo.ProductVersion + " loads Lyusic $want with the key; repair task registered")
+          # The repair is registered one of three ways (core/helper.js); it must point at the installed app.
+          $exe = (Get-Content C:\lyusic-ci\exe.txt).Trim()
+          $how = (Get-Content C:\lyusic-ci\result.json -Raw | ConvertFrom-Json).repair
+          Write-Host "repair registered as: $how"
+          $ErrorActionPreference = "Continue"
+          $where = switch -Regex ($how) {
+            "task" { schtasks /Query /TN "\Lyusic\Repair" /XML 2>&1 | Out-String }
+            "sign-in" { reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v Lyusic 2>&1 | Out-String }
+            default { "" }
+          }
+          if ($where -notmatch "--repair" -or $where -notmatch [regex]::Escape($exe)) { throw "the repair is not registered ($how):`n$where" }
+          Write-Host ("Spotify " + (Get-Item "$env:APPDATA\Spotify\Spotify.exe").VersionInfo.ProductVersion + " loads Lyusic $want with the key; repair registered as $how")
 
       - name: A Spotify update undoes Lyusic; the background repair puts it back
         run: |
