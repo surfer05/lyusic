@@ -85,6 +85,7 @@ async function boot({ key = "gsk_test" } = {}) {
     const errors = [];
     const dom = new JSDOM(`<!doctype html><meta charset="utf-8"><body>
         <div id="spotify-lyrics"><div class="line">پہلی لائن یہاں</div><div class="line">doosri line yahan</div></div>
+        <main class="main-view-container"></main>
         <footer id="playbar"></footer>
         <script>localStorage.clear(); ${key ? `localStorage.setItem("lyusic:key", ${JSON.stringify(key)});` : ""}</script>
         <script>${MOCKS}</script><script>${SRC}</script></body>`, {
@@ -264,8 +265,8 @@ test("the button comes back when Spotify redraws its play bar, and floats when t
     const { dom, document, t, q, button, errors } = await boot();
     const original = button();
     t.drawPlaybar(); // React replaces the whole row
-    assert.equal(original.isConnected, false, "the redraw took it away");
-    await wait(1100);
+    await wait(0); // before the next paint: nobody sees the row without it
+    assert.equal(original.isConnected, true, "put back at once");
     assert.equal(document.querySelectorAll(".lyusic-button").length, 1);
     assert.equal(button(), original, "the same button, put back");
     assert.equal(button().nextElementSibling, q(".tip"), "back before Spotify's lyrics button");
@@ -273,7 +274,7 @@ test("the button comes back when Spotify redraws its play bar, and floats when t
 
     // A Spotify without that button: Lyusic's floats above the play bar, and still opens the page.
     document.getElementById("playbar").innerHTML = "";
-    await wait(1100);
+    await wait(0);
     assert.equal(document.querySelectorAll(".lyusic-button").length, 1);
     assert.ok(button().classList.contains("lyusic-floating"));
     assert.equal(button().parentElement, document.body);
@@ -283,10 +284,43 @@ test("the button comes back when Spotify redraws its play bar, and floats when t
 
     // Spotify's button returns: so does the button's place.
     t.drawPlaybar();
-    await wait(1100);
+    await wait(0);
     assert.equal(button().nextElementSibling, q(".tip"));
     assert.ok(!button().classList.contains("lyusic-floating"));
     assert.ok(button().classList.contains("lyusic-on"), "still shows the page is open");
+    assert.deepEqual(errors, []);
+    dom.window.close();
+});
+
+test("the page covers only Spotify's middle area and follows its size; Spotify's own lyrics button closes it", async () => {
+    const { dom, document, q, view, button, errors } = await boot();
+    const W = dom.window.innerWidth, H = dom.window.innerHeight;
+    const main = q(".main-view-container");
+    let rect = { left: 280, top: 64, right: W - 300, bottom: H - 90 };
+    main.getBoundingClientRect = () => ({ ...rect, width: rect.right - rect.left, height: rect.bottom - rect.top });
+    const place = () => ["left", "top", "right", "bottom"].map(k => view().style[k]).join(" ");
+
+    button().click();
+    await wait(100);
+    assert.equal(place(), "280px 64px 300px 90px", "over the middle area, sidebars left visible");
+
+    // Spotify's right panel closes, or a sidebar is dragged: the page follows.
+    rect = { ...rect, right: W - 8 };
+    await wait(100);
+    assert.equal(place(), "280px 64px 8px 90px");
+
+    // Spotify's lyrics button (it opens Spotify's own lyrics panel) closes Lyusic's page.
+    q("#spotify-lyrics-button").click();
+    assert.equal(view().hidden, true);
+    assert.ok(!button().classList.contains("lyusic-on"));
+
+    // No such area (some other Spotify): between the bars, full width, as before.
+    main.remove();
+    button().click();
+    await wait(100);
+    assert.equal(view().style.left, "0px");
+    assert.equal(view().style.right, "0px");
+    assert.equal(view().hidden, false);
     assert.deepEqual(errors, []);
     dom.window.close();
 });

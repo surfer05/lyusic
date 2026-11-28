@@ -702,16 +702,30 @@
             Spicetify.Player.seek(Math.round(line.start));
             userScrolledAt = 0;
         });
-        window.addEventListener("resize", () => { if (viewOpen) { placeView(); snapNext = true; } });
         document.body.appendChild(root);
     }
 
     /**
-     * Between Spotify's top bar and its play bar. The bars are found by where they are (the full-width
-     * strips at the top and around the Lyusic button), not by Spotify's class names.
+     * Over Spotify's middle area (.main-view-container, a name Spotify's own code looks up), so both
+     * sidebars stay in view. Called every frame while open, so the page follows a sidebar that opens,
+     * closes or is dragged. Without that area: full width between the top bar and the play bar, which
+     * are found by where they are (the full-width strips at the top and around the Lyusic button).
+     * Returns whether the page moved.
      */
     function placeView() {
         const W = window.innerWidth, H = window.innerHeight;
+        const main = document.querySelector(".main-view-container")?.getBoundingClientRect();
+        const box = main && main.width > 200 && main.height > 200
+            ? [main.left, main.top, W - main.right, H - main.bottom]
+            : betweenBars(W, H);
+        const [left, top, right, bottom] = box.map(n => `${Math.round(n)}px`);
+        const s = view.root.style;
+        if (s.left === left && s.top === top && s.right === right && s.bottom === bottom) return false;
+        Object.assign(s, { left, top, right, bottom });
+        return true;
+    }
+
+    function betweenBars(W, H) {
         const strip = el => {
             for (; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
                 const r = el.getBoundingClientRect();
@@ -723,8 +737,7 @@
         const topbar = strip(document.elementFromPoint?.(W / 2, 2));
         const top = topbar && topbar.bottom < H / 3 ? topbar.bottom : 64;
         const bottom = playbar && playbar.top > (H * 2) / 3 ? H - playbar.top : 90;
-        view.root.style.top = `${Math.round(top)}px`;
-        view.root.style.bottom = `${Math.round(bottom)}px`;
+        return [0, top, 0, bottom];
     }
 
     function setButton(on) {
@@ -745,6 +758,7 @@
         const step = () => {
             if (!viewOpen) return;
             frame = requestAnimationFrame(step);
+            if (placeView()) snapNext = true; // new size, new line heights
             follow();
         };
         cancelAnimationFrame(frame);
@@ -984,9 +998,9 @@
     /**
      * The Lyusic button, just before Spotify's own lyrics button in the play bar. That button is found
      * by its data-testid, which has stayed the same for years (Spicetify's own play-bar helper looks
-     * for a container this Spotify no longer has). Spotify redraws the play bar now and then, so the
-     * button is put back every second when needed. Without Spotify's button it floats above the play
-     * bar instead, and Cmd/Ctrl+Shift+L always works.
+     * for a container this Spotify no longer has). Spotify redraws the play bar now and then; this runs
+     * on every change to the page, before it is painted, so the button is never seen missing or moving.
+     * Without Spotify's button it floats above the play bar instead, and Cmd/Ctrl+Shift+L always works.
      */
     function placeButton() {
         if (!button) {
@@ -1041,7 +1055,11 @@
         document.head.appendChild(style);
 
         placeButton();
-        setInterval(placeButton, 1000);
+        new MutationObserver(placeButton).observe(document.body, { childList: true, subtree: true });
+        // Spotify's lyrics button opens Spotify's own lyrics (in its side panel): one lyrics view at a time.
+        document.addEventListener("click", e => {
+            if (e.target.closest?.('[data-testid="lyrics-button"]')) closeView();
+        }, true);
         addMenuItem();
         document.addEventListener("keydown", e => {
             if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === "KeyL") {
