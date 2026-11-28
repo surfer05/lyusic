@@ -60,6 +60,23 @@ test("lyusic.js on a Spotify-like page", async () => {
     assert.equal(modal.querySelector('[name="roman"]').checked, true);
     assert.equal(modal.querySelector('[name="en"]').checked, true);
     assert.equal(modal.querySelector('[name="key"]').value, "gsk_test");
+
+    // Every time the sung line moves on, Spotify throws away the line that just ended and the one
+    // that starts, and draws both again as new elements (a line inside a wrapper). The translation
+    // must already be on the new element when the browser paints, i.e. right after the DOM change
+    // (before any timer), or the line shows without it and Spotify scrolls with the wrong height.
+    const lineEl = boxes[0].parentElement;
+    const lineText = lineEl.firstChild.data;
+    const redrawn = document.createElement("div");
+    redrawn.innerHTML = '<div class="text"></div>';
+    redrawn.firstChild.textContent = lineText;
+    lineEl.replaceWith(redrawn);
+    await Promise.resolve(); // mutation observers have run; no timer has
+    assert.equal(redrawn.querySelector(".lyusic-tr")?.textContent, "roman 0english 0",
+        "translation on the redrawn line before the next frame");
+    await new Promise(r => setTimeout(r, 400)); // and the full scan after it leaves it alone
+    assert.equal(redrawn.querySelectorAll(".lyusic-tr").length, 1);
+    assert.equal(redrawn.querySelector(".lyusic-tr").textContent, "roman 0english 0");
     dom.window.close();
 });
 

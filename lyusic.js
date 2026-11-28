@@ -11,7 +11,7 @@
 (function lyusic() {
     "use strict";
 
-    const VERSION = "0.2.2";
+    const VERSION = "0.2.3";
     const MODEL = "openai/gpt-oss-120b";
     const ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
     const KEY_STORE = "lyusic:key";
@@ -429,10 +429,10 @@
         return copy.textContent;
     }
 
-    /** Elements on screen whose text is a lyric line → that line. */
-    function findLineElements(me) {
+    /** Elements under `root` whose text is a lyric line → that line. */
+    function findLineElements(me, root = document.body) {
         const found = new Map();
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         for (let n = walker.nextNode(); n; n = walker.nextNode()) {
             const piece = norm(n.data);
             // Cheap filter first: only text that occurs somewhere in the lyrics.
@@ -489,6 +489,32 @@
         if (!me.result) return;
         const settings = getSettings();
         for (const [el, text] of found) decorate(el, text, me.result.get(text), settings);
+    }
+
+    /**
+     * Every time the sung line moves on, Spotify draws the line that ended and the one that starts
+     * again as new elements, then scrolls to centre the new one. Mutation observers run before the
+     * browser paints and before that scroll, so translating the new elements here means they never
+     * show without their translation and Spotify measures them at their full height.
+     * Only the added elements are looked at; the full scan() still runs a moment later.
+     */
+    function onMutations(records) {
+        schedule();
+        const me = cur;
+        if (!me?.result || !me.lineSet?.size) return;
+        const roots = new Set();
+        for (const r of records) {
+            const added = r.type === "characterData" ? [r.target] : r.addedNodes;
+            for (const n of added) {
+                const el = n.nodeType === Node.ELEMENT_NODE ? n : n.parentElement;
+                if (el?.isConnected && !el.closest(".lyusic-tr, .lyusic-settings")) roots.add(el);
+            }
+        }
+        if (!roots.size) return;
+        const settings = getSettings();
+        for (const root of roots) {
+            for (const [el, text] of findLineElements(me, root)) decorate(el, text, me.result.get(text), settings);
+        }
     }
 
     // ---------- settings ----------
@@ -597,7 +623,7 @@
             }
         });
         Spicetify.Player.addEventListener("songchange", onSong);
-        new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true, characterData: true });
+        new MutationObserver(onMutations).observe(document.body, { childList: true, subtree: true, characterData: true });
         onSong();
         console.log(`[lyusic] ${VERSION} ready`);
         // A key typed into the Lyusic app is written in front of this file as LYUSIC_PRESET_KEY.
