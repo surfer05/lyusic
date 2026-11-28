@@ -1,17 +1,18 @@
-// Lyusic: a romanized line and an English translation under every Spotify lyric line.
+// Lyusic: song lyrics with a line in Latin letters and an English translation under every line.
 // A Spicetify extension for the Spotify desktop app (Mac and Windows). It uses your own Groq key.
 //
 // How it works:
-//   1. On every song change it asks Spotify's own lyrics endpoint for the lines.
-//   2. When those lines show up on screen (the lyrics view, the sidebar card, a track page),
-//      it translates the whole song in ONE Groq request, so every line is read in context.
-//   3. The result is cached per track, so a song you replay costs nothing.
-//   4. Lines are found on screen by their text, not by Spotify's class names, which change
-//      with every Spotify update.
+//   1. A Lyusic button in Spotify's play bar (or Cmd/Ctrl+Shift+L) opens Lyusic's own lyrics page.
+//   2. The lyrics come from Spotify, or from LRCLIB or Netease when Spotify has none (or only
+//      unsynced ones); only a clear match for the song is used.
+//   3. The whole song is translated in ONE Groq request, so every line is read in context, and
+//      cached per track, so a song you replay costs nothing.
+//   4. Lyusic draws and scrolls the page itself. From Spotify it only takes the song, the play
+//      position and seeking, through Spicetify, so Spotify's own screens can change freely.
 (function lyusic() {
     "use strict";
 
-    const VERSION = "0.2.3";
+    const VERSION = "0.3.0";
     const MODEL = "openai/gpt-oss-120b";
     const ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
     const KEY_STORE = "lyusic:key";
@@ -37,14 +38,20 @@
 
     // Common English words. A song is skipped as English only when Spotify says "en" AND at least a
     // fifth of its words are these: Spotify sometimes labels Hindi or Punjabi in Latin letters "en".
+    // With no language given (other sources), the bar is CLEARLY_ENGLISH.
     const ENGLISH = new Set(("the you i a to and me my it in is of that on your we be for all love this just don't dont "
         + "can so but know like what with when never now get go got up no yeah baby out are was i'm im it's its "
         + "not do one want feel need way time heart night tell say see make let our they she he her him").split(" "));
-    function looksEnglish(lines) {
+    function looksEnglish(lines, min = 0.2) {
+        // Lines in another script (Korean, Arabic, Devanagari…) mean the song is not English, however
+        // many English words its chorus has.
+        if (lines.filter(needsRoman).length > lines.length * 0.1) return false;
         const words = lines.join(" ").toLowerCase().match(/[a-z']+/g) || [];
         if (words.length < 10) return false;
-        return words.filter(w => ENGLISH.has(w)).length / words.length >= 0.2;
+        return words.filter(w => ENGLISH.has(w)).length / words.length >= min;
     }
+    // Lyrics from LRCLIB or Netease come without a language, so the words alone must be clearly English.
+    const CLEARLY_ENGLISH = 0.35;
 
     /** The distinct lines that have words in them, in song order. */
     function usefulLines(lines) {
@@ -252,7 +259,7 @@
                 return parseResult(error.failed_generation, lines); // unreadable → transient → retried
             }
             if (res.status === 401) {
-                const e = new Error("Groq did not accept the key. Press Ctrl+Shift+L (Cmd+Shift+L on Mac) to check it.");
+                const e = new Error("Groq did not accept the key. Check it in Lyusic settings (⚙ in the Lyusic page).");
                 e.auth = true;
                 throw e;
             }
@@ -277,9 +284,174 @@
         return parseResult(body?.choices?.[0]?.message?.content, lines);
     }
 
+    // ---------- lyrics: where they come from (tested in test/sources.test.js) ----------
+    //
+    // Lyrics are { source, synced, lines: [{ start, text }], lang? } or { source, instrumental: true }.
+    // `start` is in ms (null when not synced); a line with text "" is a pause in the singing (♪).
+    // Sources, in order: Spotify's own lyrics, LRCLIB, Netease. A time-synced result from any of them
+    // beats an unsynced one; nothing that does not clearly match the song is ever used.
+
+    const GAP = "";
+    const isGap = text => !hasLetter(text);
+
+    /** Lines in song order with runs of pauses merged into one. Untimed lyrics have no pauses to show. */
+    function tidyLines(lines) {
+        const out = [];
+        for (const l of lines) {
+            const text = isGap(l.text) ? GAP : norm(l.text);
+            if (text === GAP && (l.start === null || (out.length && out[out.length - 1].text === GAP))) continue;
+            out.push({ start: l.start, text });
+        }
+        while (out.length && out[out.length - 1].text === GAP) out.pop();
+        return out.some(l => l.text !== GAP) ? out : [];
+    }
+
+    // Credit lines some sources put in front of the lyrics ("作词 : …", "Composer: …").
+    const CREDIT = /^(作词|作詞|作曲|编曲|編曲|制作人|製作人|制作|混音|母带|母帶|监制|監製|出品|发行|發行|和声|和聲|录音|錄音|吉他|贝斯|鼓|键盘|弦乐|词|詞|曲|lyrics?|lyricist|composers?|composed by|written by|writers?|arrangers?|arranged by|producers?|produced by|mix(?:ed|ing)?(?: by)?|master(?:ed|ing)?(?: by)?)\s*[:：]/i;
+
+    /** LRC text → { synced, lines }. Handles several stamps per line, [offset:], word stamps and credits. */
+    function parseLrc(text) {
+        const rows = [];
+        let offset = 0;
+        let stamped = 0;
+        for (const raw of String(text ?? "").split(/\r?\n/)) {
+            const off = /^\s*\[offset:\s*([+-]?\d+)\s*\]/i.exec(raw);
+            if (off) { offset = Number(off[1]); continue; }
+            const stamps = [];
+            let rest = raw.trim();
+            for (let m; (m = /^\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/.exec(rest));) {
+                const frac = m[3] ? Number(m[3].padEnd(3, "0")) : 0;
+                stamps.push((Number(m[1]) * 60 + Number(m[2])) * 1000 + frac);
+                rest = rest.slice(m[0].length);
+            }
+            if (!stamps.length && /^\[[a-z#]+:.*\]$/i.test(rest)) continue; // [ar:…] [ti:…] tags
+            const words = norm(rest.replace(/<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g, ""));
+            if (CREDIT.test(words)) continue;
+            if (stamps.length) {
+                stamped++;
+                for (const s of stamps) rows.push({ start: s, text: words });
+            } else if (words) {
+                rows.push({ start: null, text: words });
+            }
+        }
+        const synced = stamped > 0 && new Set(rows.filter(r => r.start !== null).map(r => r.start)).size > 1;
+        const lines = synced
+            ? rows.filter(r => r.start !== null).map(r => ({ start: Math.max(0, r.start - offset), text: r.text })).sort((a, b) => a.start - b.start)
+            : rows.map(r => ({ start: null, text: r.text }));
+        return { synced, lines: tidyLines(lines) };
+    }
+
+    /** Spotify's color-lyrics reply → lyrics, or null. */
+    function fromSpotifyBody(body) {
+        const lyr = body?.lyrics;
+        if (!lyr || !Array.isArray(lyr.lines)) return null;
+        const synced = lyr.syncType === "LINE_SYNCED";
+        const lines = tidyLines(lyr.lines.map(l => ({ start: synced ? Number(l.startTimeMs) || 0 : null, text: l.words ?? "" })));
+        return lines.length ? { source: "Spotify", synced, lines, lang: lyr.language || "" } : null;
+    }
+
+    /** A title reduced to what identifies the song: no "(feat. …)", "(From …)", " - Remastered" and the like. */
+    function titleKey(title) {
+        const base = String(title ?? "").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+        const bare = base.replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/\s[-–—]\s.*$/, " ").replace(/\b(feat|ft)\.?\s.*$/, " ");
+        const key = s => s.replace(/[^\p{L}\p{N}]+/gu, "");
+        return key(bare) || key(base);
+    }
+
+    /** The title to search with: as on Spotify, without the extras titleKey() drops. */
+    function searchTitle(title) {
+        const t = String(title ?? "").replace(/\s*[([](feat|ft|with|from|prod)\b[^)\]]*[)\]]/gi, "").replace(/\s[-–—]\s.*$/, "");
+        return norm(t) || norm(title);
+    }
+
+    const splitArtists = s => String(s ?? "").split(/\s*(?:,|&|\band\b|\bx\b|\bfeat\.?|\bft\.?|\bwith\b|、|和)\s*/i).map(titleKey).filter(Boolean);
+
+    /**
+     * Is a search result the song that is playing? The same title, an artist in common and, when both
+     * are known, a length within 3 seconds. Lyrics from the wrong song are worse than none.
+     */
+    function sameSong(cand, meta) {
+        if (!cand || titleKey(cand.title) !== titleKey(meta.title)) return false;
+        const theirs = new Set(splitArtists(Array.isArray(cand.artists) ? cand.artists.join(", ") : cand.artists));
+        if (!splitArtists(meta.artist).some(a => theirs.has(a))) return false;
+        if (cand.durationMs > 0 && meta.durationMs > 0 && Math.abs(cand.durationMs - meta.durationMs) > 3000) return false;
+        return true;
+    }
+
+    const firstArtist = meta => String(meta.artist ?? "").split(",")[0].trim();
+
+    /** LRCLIB (lrclib.net): an exact lookup first, then a search. `getJson(url)` → JSON, or null on 404. */
+    async function fromLrclib(meta, getJson) {
+        const q = new URLSearchParams({ track_name: meta.title, artist_name: firstArtist(meta) });
+        const toCand = r => ({ title: r.trackName, artists: r.artistName, durationMs: Math.round((r.duration || 0) * 1000), r });
+        let found = [];
+        if (meta.album && meta.durationMs > 0) {
+            const exact = new URLSearchParams({ ...Object.fromEntries(q), album_name: meta.album, duration: String(Math.round(meta.durationMs / 1000)) });
+            // A failed exact lookup still leaves the search.
+            const r = await getJson(`https://lrclib.net/api/get?${exact}`).catch(() => null);
+            if (r && sameSong(toCand(r), meta)) found = [r];
+        }
+        if (!found.length) {
+            const list = await getJson(`https://lrclib.net/api/search?${new URLSearchParams({ track_name: searchTitle(meta.title), artist_name: firstArtist(meta) })}`);
+            found = (Array.isArray(list) ? list : []).filter(r => sameSong(toCand(r), meta));
+        }
+        const synced = found.find(r => r.syncedLyrics && parseLrc(r.syncedLyrics).synced);
+        if (synced) return { source: "LRCLIB", ...parseLrc(synced.syncedLyrics) };
+        const plain = found.find(r => r.plainLyrics?.trim());
+        if (plain) {
+            const lines = tidyLines(plain.plainLyrics.split(/\r?\n/).map(text => ({ start: null, text })));
+            if (lines.length) return { source: "LRCLIB", synced: false, lines };
+        }
+        if (found.some(r => r.instrumental)) return { source: "LRCLIB", instrumental: true };
+        return null;
+    }
+
+    /** Netease Cloud Music: search, then the lyric of the matching song. */
+    async function fromNetease(meta, getJson) {
+        const s = encodeURIComponent(`${searchTitle(meta.title)} ${firstArtist(meta)}`);
+        const res = await getJson(`https://music.163.com/api/search/get?s=${s}&type=1&limit=10`);
+        const songs = Array.isArray(res?.result?.songs) ? res.result.songs : [];
+        const song = songs.find(x => sameSong({ title: x.name, artists: (x.artists || []).map(a => a.name), durationMs: x.duration }, meta));
+        if (!song) return null;
+        const lyr = await getJson(`https://music.163.com/api/song/lyric?id=${song.id}&lv=1`);
+        const parsed = parseLrc(lyr?.lrc?.lyric || "");
+        const words = parsed.lines.filter(l => l.text !== GAP);
+        if (!words.length) return null;
+        // Netease marks instrumentals with one line: "纯音乐，请欣赏" ("pure music, enjoy").
+        if (words.every(l => /纯音乐|純音樂/.test(l.text))) return { source: "Netease", instrumental: true };
+        return { source: "Netease", ...parsed };
+    }
+
+    /**
+     * The best lyrics for a song: Spotify's when they are time-synced, else LRCLIB's or Netease's
+     * synced ones, else whichever unsynced ones were found. A source that fails is skipped.
+     * `get`: { spotify(), lrclib(meta), netease(meta) }, each → lyrics or null.
+     */
+    async function findLyrics(meta, get) {
+        const quietly = p => Promise.resolve().then(p).catch(e => { console.info?.("[lyusic] lyrics source failed:", e?.message ?? e); return null; });
+        const spotify = await quietly(() => get.spotify(meta));
+        if (spotify?.synced) return spotify;
+        const [lrclib, netease] = await Promise.all([quietly(() => get.lrclib(meta)), quietly(() => get.netease(meta))]);
+        const all = [spotify, lrclib, netease].filter(Boolean);
+        return all.find(l => l.synced && l.lines?.length) || all.find(l => l.lines?.length) || all.find(l => l.instrumental) || null;
+    }
+
+    /** The line being sung at `ms`: the last one that has started, or -1 before the first. */
+    function lineIndexAt(lines, ms) {
+        let lo = 0, hi = lines.length - 1, at = -1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (lines[mid].start <= ms) { at = mid; lo = mid + 1; } else hi = mid - 1;
+        }
+        return at;
+    }
+
     // Exported for tests under Node; Spotify loads this file as a plain script.
     if (typeof module === "object" && module.exports) {
-        module.exports = { norm, needsRoman, usefulLines, buildMessages, parseResult, callGroq, looksEnglish, MODEL, CHUNK, RETRY_WAITS };
+        module.exports = {
+            norm, needsRoman, usefulLines, buildMessages, parseResult, callGroq, looksEnglish, MODEL, CHUNK, RETRY_WAITS,
+            parseLrc, fromSpotifyBody, titleKey, searchTitle, sameSong, fromLrclib, fromNetease, findLyrics, lineIndexAt,
+        };
         return;
     }
 
@@ -315,206 +487,385 @@
 
     // ---------- the song that is playing ----------
 
-    /** { id, meta, lines, lineSet, allText, lang, result, pending, failures, retryAt, gaveUp } for the current track. */
+    /**
+     * The current track: { uri, id, meta, lyrics, lines, cacheId, result, pending, failures, retryAt,
+     * gaveUp, error }. `lyrics` is undefined until looked up, then the lyrics or null (none found).
+     * `lines` are the distinct lines to translate; `result` maps each to { roman, en }.
+     */
     let cur = null;
 
-    async function fetchLyrics(id, imageUrl) {
+    const SOURCE_TIMEOUT = 10_000;
+    const withTimeout = (promise, what) => Promise.race([
+        promise,
+        new Promise((_, fail) => setTimeout(() => fail(new Error(`${what} did not answer in time`)), SOURCE_TIMEOUT)),
+    ]);
+
+    async function spotifyLyrics(meta) {
         const headers = { "app-platform": "WebPlayer", "spotify-app-version": Spicetify.Platform?.version };
-        const base = `https://spclient.wg.spotify.com/color-lyrics/v2/track/${id}`;
+        const base = `https://spclient.wg.spotify.com/color-lyrics/v2/track/${meta.id}`;
         const query = "?format=json&vocalRemoval=false&market=from_token";
+        let body;
         try {
-            return await Spicetify.CosmosAsync.get(base + query, null, headers);
+            body = await withTimeout(Spicetify.CosmosAsync.get(base + query, null, headers), "Spotify's lyrics");
         } catch (first) {
             // Spotify's own client asks with the cover image in the path; try that shape too.
-            if (!imageUrl) throw first;
-            return await Spicetify.CosmosAsync.get(`${base}/image/${encodeURIComponent(imageUrl)}${query}`, null, headers);
+            if (!meta.image) throw first;
+            body = await withTimeout(Spicetify.CosmosAsync.get(`${base}/image/${encodeURIComponent(meta.image)}${query}`, null, headers), "Spotify's lyrics");
+        }
+        return fromSpotifyBody(body);
+    }
+
+    /** JSON from a site that lets pages call it (LRCLIB); null when it has nothing (404). */
+    async function fetchJson(url) {
+        const stop = new AbortController();
+        const timer = setTimeout(() => stop.abort(), SOURCE_TIMEOUT);
+        try {
+            const res = await fetch(url, { signal: stop.signal });
+            if (res.status === 404) return null;
+            if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);
+            return await res.json();
+        } finally {
+            clearTimeout(timer);
         }
     }
 
-    async function onSong() {
+    /** JSON from a site that does not let pages call it (Netease), through Spotify's own network layer. */
+    async function cosmosJson(url) {
+        const body = await withTimeout(Spicetify.CosmosAsync.get(url), new URL(url).host);
+        return typeof body === "string" ? JSON.parse(body) : body;
+    }
+
+    const SOURCES = {
+        spotify: spotifyLyrics,
+        lrclib: meta => fromLrclib(meta, fetchJson),
+        netease: meta => fromNetease(meta, cosmosJson),
+    };
+
+    // Lyrics found this session, so going back to a song does not search again.
+    const lyricsSeen = new Map();
+    const LYRICS_SEEN_MAX = 100;
+
+    function onSong() {
         const item = Spicetify.Player.data?.item ?? Spicetify.Player.data?.track;
         const uri = item?.uri || "";
+        if (cur?.uri === uri) return;
         const id = uri.startsWith("spotify:track:") ? uri.split(":")[2] : null;
-        if (cur?.id === id) return;
-        if (!id) { cur = null; schedule(); return; }
-
-        const me = cur = {
+        cur = uri ? {
+            uri,
             id,
             meta: {
+                id,
                 title: item.name || item.metadata?.title || "",
                 artist: item.artists?.map(a => a.name).join(", ") || item.metadata?.artist_name || "",
+                album: item.album?.name || item.metadata?.album_title || "",
+                durationMs: Number(item.duration?.milliseconds) || Number(item.metadata?.duration) || Number(Spicetify.Player.getDuration?.()) || 0,
+                image: item.images?.[0]?.url || item.metadata?.image_url || "",
             },
-            lines: [],
-            result: cacheGet(id),
-        };
-        try {
-            const body = await fetchLyrics(id, item.images?.[0]?.url || item.metadata?.image_url);
-            if (cur !== me) return;
-            me.lines = usefulLines((body?.lyrics?.lines || []).map(l => l.words));
-            me.lang = body?.lyrics?.language;
-        } catch (e) {
-            if (cur !== me) return;
-            console.info("[lyusic] no lyrics for this track", e?.message ?? e);
-        }
-        me.lineSet = new Set(me.lines);
-        me.allText = me.lines.join("\n");
-        schedule();
+        } : null;
+        refreshView();
+    }
+
+    function setLyrics(me, lyrics) {
+        me.lyrics = lyrics;
+        me.lines = lyrics?.lines ? usefulLines(lyrics.lines.map(l => l.text)) : [];
+        // Translations are kept per track (and per source, as other sources split lines differently).
+        me.cacheId = !lyrics || lyrics.source === "Spotify" ? me.id : `${me.id}:${lyrics.source.toLowerCase()}`;
+        me.result = me.lines.length ? cacheGet(me.cacheId) : null;
+    }
+
+    function loadLyrics(me) {
+        if (!me?.id || me.lyrics !== undefined || me.looking) return;
+        if (lyricsSeen.has(me.id)) { setLyrics(me, lyricsSeen.get(me.id)); return; }
+        me.looking = findLyrics(me.meta, SOURCES)
+            .catch(e => { console.warn("[lyusic] looking for lyrics failed", e); return null; })
+            .then(lyrics => {
+                if (lyrics) {
+                    lyricsSeen.set(me.id, lyrics);
+                    if (lyricsSeen.size > LYRICS_SEEN_MAX) lyricsSeen.delete(lyricsSeen.keys().next().value);
+                }
+                setLyrics(me, lyrics);
+                me.looking = null;
+                if (cur === me) refreshView();
+            });
     }
 
     // A song that still fails after callGroq's own quick retries is tried again after these waits,
-    // then left alone until it is played again. Only a wrong key, or the last failure, says anything.
+    // then left alone until it is played again. What happened is said quietly in the view.
     const SONG_RETRY_WAITS = [RETRY_MS, 2 * 60_000];
-    let keyComplaintShown = false;
     let pausedUntil = 0; // Groq's daily limit: no requests at all until then
-    let pauseShown = false;
 
+    /** Translates the current song when the view shows it. Never throws; the view says how it went. */
     function ensureTranslation(me) {
-        if (me.result || me.pending || !me.lines.length) return;
+        if (me.result || me.pending || !me.lines?.length) return;
         if (Date.now() < pausedUntil) return;
         if (me.gaveUp || (me.retryAt && Date.now() < me.retryAt)) return;
-        if (me.lang === "en" && looksEnglish(me.lines)) { me.result = new Map(); return; }
+        // English needs no translation. Spotify says "en" for some Hindi or Punjabi in Latin letters,
+        // so the words must look English too; with no language given, they must look clearly English.
+        const lang = me.lyrics?.lang;
+        if (lang === "en" ? looksEnglish(me.lines) : !lang && looksEnglish(me.lines, CLEARLY_ENGLISH)) { me.result = new Map(); return; }
         const key = localStorage.getItem(KEY_STORE);
         if (!key) { askForKeyOnce(); return; }
+        me.error = "";
         me.pending = callGroq(me.lines, me.meta, key)
             .then(map => {
                 me.result = map;
-                cachePut(me.id, map);
+                cachePut(me.cacheId, map);
             }, err => {
-                console.error("[lyusic]", err);
+                console.warn("[lyusic]", err);
                 me.failures = (me.failures || 0) + 1;
                 if (err.auth) {
                     me.gaveUp = true; // until the key changes (Save clears it)
-                    if (!keyComplaintShown) Spicetify.showNotification(`Lyusic: ${err.message}`, true);
-                    keyComplaintShown = true;
+                    me.error = "Groq did not accept the key. Check it in Lyusic settings (⚙).";
                     return;
                 }
                 if (err.pauseMs) {
                     pausedUntil = Date.now() + err.pauseMs;
                     me.failures = 0;
-                    if (!pauseShown) {
-                        const at = new Date(pausedUntil).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-                        Spicetify.showNotification(`Lyusic: Groq's free limit is used up for now. Translations continue at ${at}.`);
-                        pauseShown = true;
-                    }
-                    setTimeout(() => { pauseShown = false; if (cur) schedule(); }, err.pauseMs + 1000);
+                    setTimeout(() => refreshView(), err.pauseMs + 1000);
                     return;
                 }
                 const wait = SONG_RETRY_WAITS[me.failures - 1];
                 if (wait === undefined) {
                     me.gaveUp = true;
-                    Spicetify.showNotification("Lyusic could not translate this song right now. It tries again the next time you play it.");
+                    me.error = "Could not translate this song right now. Lyusic tries again the next time you play it.";
                     return;
                 }
                 me.retryAt = Date.now() + wait;
-                setTimeout(() => { if (cur === me) schedule(); }, wait + 100);
+                setTimeout(() => { if (cur === me) refreshView(); }, wait + 100);
             })
             .finally(() => {
                 me.pending = null;
-                if (cur === me) schedule();
+                if (cur === me) refreshView();
             });
     }
 
-    // ---------- the screen ----------
-
-    let timer = 0;
-    function schedule() {
-        if (!timer) timer = setTimeout(() => { timer = 0; scan(); }, 200);
-    }
-
-    /** An element's text without the lines Lyusic added to it. */
-    function ownText(el) {
-        if (!el.querySelector(".lyusic-tr")) return el.textContent;
-        const copy = el.cloneNode(true);
-        copy.querySelectorAll(".lyusic-tr").forEach(x => x.remove());
-        return copy.textContent;
-    }
-
-    /** Elements under `root` whose text is a lyric line → that line. */
-    function findLineElements(me, root = document.body) {
-        const found = new Map();
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-            const piece = norm(n.data);
-            // Cheap filter first: only text that occurs somewhere in the lyrics.
-            if (!piece || !me.allText.includes(piece)) continue;
-            let el = n.parentElement;
-            if (!el || el.closest(".lyusic-tr, .lyusic-settings")) continue;
-            // A line may be split into word spans; climb a little to find the whole line.
-            for (let up = 0; el && up < 3; up++, el = el.parentElement) {
-                const t = norm(ownText(el));
-                if (me.lineSet.has(t)) { found.set(el, t); break; }
-                if (t.length > me.allText.length) break;
-            }
+    /** One quiet line under the song title about the translation, or "". */
+    function translationStatus(me) {
+        if (!me?.lines?.length || me.result) return "";
+        if (Date.now() < pausedUntil) {
+            const at = new Date(pausedUntil).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+            return `Groq's free limit is used up for now. Translations continue at ${at}.`;
         }
-        return found;
+        if (me.error) return me.error;
+        if (!localStorage.getItem(KEY_STORE)) return "Add your Groq key in Lyusic settings (⚙) to see translations.";
+        return me.pending || me.retryAt ? "Translating…" : "";
     }
+
+    // ---------- the Lyusic view ----------
+    //
+    // Lyusic's own lyrics page, over Spotify's main area. Lyusic draws and scrolls it itself; from
+    // Spotify it only takes the song, the play position and seeking, through Spicetify.
 
     const RTL = /[֐-ࣿיִ-﷿ﹰ-﻿]/;
+    const svg = (d, size = 16) => `<svg role="img" height="${size}" width="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${d}"/></svg>`;
+    const ICON = svg("M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z");
+    const GEAR = svg("M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z", 20);
+    const CLOSE = svg("M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z", 20);
 
-    function decorate(el, text, entry, settings) {
-        let box = el.querySelector(":scope > .lyusic-tr");
-        const parts = [];
-        if (entry && settings.roman && entry.roman) parts.push(["lyusic-roman", entry.roman]);
-        if (entry && settings.en && entry.en && !sameWords(entry.en, text)) parts.push(["lyusic-en", entry.en]);
-        if (!parts.length) { box?.remove(); return; }
+    const USER_SCROLL_HOLD = 4000; // after the listener scrolls, leave the scroll to them this long
 
-        const sig = parts.map(p => p[1]).join("\n");
-        if (!box) {
-            box = document.createElement("div");
-            box.className = "lyusic-tr";
-            el.appendChild(box);
+    let view = null;        // the page's elements, built on first open
+    let viewOpen = false;
+    let shown = null;       // the lyrics the lines on the page were built from
+    let lineEls = [];
+    let current = -1;       // index of the highlighted line
+    let snapNext = true;    // the next scroll jumps instead of gliding (new song, new heights, a seek)
+    let following = true;   // the page keeps the sung line in view
+    let userScrolledAt = 0;
+    let frame = 0;
+    let button = null;
+
+    function buildView() {
+        if (view) return;
+        const root = document.createElement("div");
+        root.className = "lyusic-view";
+        root.hidden = true;
+        root.innerHTML = `
+            <header class="lyusic-head">
+                <div class="lyusic-meta"><div class="lyusic-title"></div><div class="lyusic-sub"></div><div class="lyusic-status" role="status"></div></div>
+                <button type="button" class="lyusic-icon" name="settings" title="Lyusic settings" aria-label="Lyusic settings">${GEAR}</button>
+                <button type="button" class="lyusic-icon" name="close" title="Close (Esc)" aria-label="Close lyrics">${CLOSE}</button>
+            </header>
+            <div class="lyusic-scroller"><div class="lyusic-message"></div><div class="lyusic-list"></div></div>`;
+        const $ = sel => root.querySelector(sel);
+        view = { root, title: $(".lyusic-title"), sub: $(".lyusic-sub"), status: $(".lyusic-status"), scroller: $(".lyusic-scroller"), message: $(".lyusic-message"), list: $(".lyusic-list") };
+        $('[name="settings"]').addEventListener("click", openSettings);
+        $('[name="close"]').addEventListener("click", closeView);
+        for (const type of ["wheel", "touchmove", "pointerdown"]) {
+            view.scroller.addEventListener(type, () => { userScrolledAt = Date.now(); }, { passive: true });
         }
-        if (box.dataset.sig === sig) return;
-        box.dataset.sig = sig;
-        box.replaceChildren(...parts.map(([cls, text]) => {
-            const d = document.createElement("div");
-            d.className = cls;
-            d.textContent = text;
-            return d;
-        }));
-        // Right-to-left lyrics (Urdu, Arabic, Hebrew) are right-aligned; keep the Latin lines under them.
-        const rtl = RTL.test(text) || getComputedStyle(el).direction === "rtl";
-        box.style.textAlign = rtl ? "right" : "";
-    }
-
-    function scan() {
-        const me = cur;
-        const found = me?.lineSet?.size ? findLineElements(me) : new Map();
-        // Drop lines left on elements that now show something else (Spotify reuses elements).
-        document.querySelectorAll(".lyusic-tr").forEach(box => {
-            if (!found.has(box.parentElement)) box.remove();
+        // Clicking a line plays from there.
+        view.list.addEventListener("click", e => {
+            const el = e.target.closest?.(".lyusic-line");
+            const line = el && shown?.synced ? shown.lines[Number(el.dataset.i)] : null;
+            if (!line) return;
+            Spicetify.Player.seek(Math.round(line.start));
+            userScrolledAt = 0;
         });
-        if (!found.size) return;
-        ensureTranslation(me);
-        if (!me.result) return;
-        const settings = getSettings();
-        for (const [el, text] of found) decorate(el, text, me.result.get(text), settings);
+        window.addEventListener("resize", () => { if (viewOpen) { placeView(); snapNext = true; } });
+        document.body.appendChild(root);
     }
 
     /**
-     * Every time the sung line moves on, Spotify draws the line that ended and the one that starts
-     * again as new elements, then scrolls to centre the new one. Mutation observers run before the
-     * browser paints and before that scroll, so translating the new elements here means they never
-     * show without their translation and Spotify measures them at their full height.
-     * Only the added elements are looked at; the full scan() still runs a moment later.
+     * Between Spotify's top bar and its play bar. The bars are found by where they are (the full-width
+     * strips at the top and around the Lyusic button), not by Spotify's class names.
      */
-    function onMutations(records) {
-        schedule();
-        const me = cur;
-        if (!me?.result || !me.lineSet?.size) return;
-        const roots = new Set();
-        for (const r of records) {
-            const added = r.type === "characterData" ? [r.target] : r.addedNodes;
-            for (const n of added) {
-                const el = n.nodeType === Node.ELEMENT_NODE ? n : n.parentElement;
-                if (el?.isConnected && !el.closest(".lyusic-tr, .lyusic-settings")) roots.add(el);
+    function placeView() {
+        const W = window.innerWidth, H = window.innerHeight;
+        const strip = el => {
+            for (; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+                const r = el.getBoundingClientRect();
+                if (r.width >= W * 0.9 && r.height > 0 && r.height < 200) return r;
             }
-        }
-        if (!roots.size) return;
+            return null;
+        };
+        const playbar = strip(button?.element) || strip(document.elementFromPoint?.(W / 2, H - 2));
+        const topbar = strip(document.elementFromPoint?.(W / 2, 2));
+        const top = topbar && topbar.bottom < H / 3 ? topbar.bottom : 64;
+        const bottom = playbar && playbar.top > (H * 2) / 3 ? H - playbar.top : 90;
+        view.root.style.top = `${Math.round(top)}px`;
+        view.root.style.bottom = `${Math.round(bottom)}px`;
+    }
+
+    function setButton(on) {
+        if (button) button.active = on;
+    }
+
+    function openView() {
+        buildView();
+        if (viewOpen) return;
+        placeView();
+        viewOpen = true;
+        view.root.hidden = false;
+        snapNext = true;
+        following = true;
+        setButton(true);
+        refreshView();
+        const step = () => {
+            if (!viewOpen) return;
+            frame = requestAnimationFrame(step);
+            follow();
+        };
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(step);
+    }
+
+    function closeView() {
+        if (!viewOpen) return;
+        viewOpen = false;
+        view.root.hidden = true;
+        cancelAnimationFrame(frame);
+        frame = 0;
+        setButton(false);
+    }
+
+    const toggleView = () => (viewOpen ? closeView() : openView());
+
+    /** Builds the lines of a song: the words, then a line in Latin letters and one in English. */
+    function renderLines(lyrics) {
+        shown = lyrics;
+        current = -1;
+        snapNext = true;
+        following = true;
+        view.root.classList.toggle("lyusic-synced", !!lyrics?.synced);
+        lineEls = (lyrics?.lines || []).map((line, i) => {
+            const el = document.createElement("div");
+            el.className = "lyusic-line";
+            el.dataset.i = String(i);
+            const words = document.createElement("div");
+            words.className = "lyusic-words";
+            words.dir = "auto";
+            if (line.text === GAP) {
+                el.classList.add("lyusic-gap");
+                words.textContent = "♪";
+                el.append(words);
+                return el;
+            }
+            if (RTL.test(line.text)) el.classList.add("lyusic-rtl");
+            words.textContent = line.text;
+            const roman = document.createElement("div");
+            roman.className = "lyusic-roman";
+            roman.dir = "ltr";
+            const en = document.createElement("div");
+            en.className = "lyusic-en";
+            en.dir = "ltr";
+            el.append(words, roman, en);
+            return el;
+        });
+        view.list.replaceChildren(...lineEls);
+        view.scroller.scrollTop = 0;
+    }
+
+    /** Puts the translation (as far as it is known) under each line. */
+    function fillTranslations(me) {
         const settings = getSettings();
-        for (const root of roots) {
-            for (const [el, text] of findLineElements(me, root)) decorate(el, text, me.result.get(text), settings);
+        let changed = false;
+        lineEls.forEach((el, i) => {
+            const text = shown.lines[i].text;
+            if (text === GAP) return;
+            const entry = me.result?.get(text);
+            const roman = (settings.roman && entry?.roman) || "";
+            const en = settings.en && entry?.en && !sameWords(entry.en, text) ? entry.en : "";
+            const romanEl = el.querySelector(".lyusic-roman"), enEl = el.querySelector(".lyusic-en");
+            if (romanEl.textContent !== roman) { romanEl.textContent = roman; changed = true; }
+            if (enEl.textContent !== en) { enEl.textContent = en; changed = true; }
+        });
+        // Lines grew: put the sung line back in place at once rather than gliding there.
+        if (changed) snapNext = true;
+    }
+
+    /** Brings the page up to date with the current song. Cheap; called whenever anything changes. */
+    function refreshView() {
+        if (!viewOpen || !view) return;
+        const me = cur;
+        let message = "";
+        if (!me) message = "Play a song to see its lyrics here.";
+        else if (!me.id) message = "Lyusic shows lyrics for songs.";
+        else {
+            loadLyrics(me);
+            if (me.lyrics === undefined) message = "Looking for lyrics…";
+            else if (!me.lyrics) message = "No lyrics found for this song.";
+            else if (me.lyrics.instrumental) message = "This song is instrumental.";
         }
+        const lyrics = message ? null : me.lyrics;
+        if (shown !== lyrics) renderLines(lyrics);
+        view.title.textContent = me?.meta.title || "Lyusic";
+        view.sub.textContent = me ? [me.meta.artist, lyrics && `Lyrics from ${lyrics.source}${lyrics.synced ? "" : " (not time-synced)"}`].filter(Boolean).join(" · ") : "";
+        view.message.textContent = message;
+        view.message.hidden = !message;
+        if (lyrics) {
+            ensureTranslation(me);
+            fillTranslations(me);
+        }
+        const status = lyrics ? translationStatus(me) : "";
+        view.status.textContent = status;
+        view.status.classList.toggle("lyusic-problem", !!me?.error && status === me.error);
+    }
+
+    /** Every frame while the page is open: highlight the sung line and keep it in view. */
+    function follow() {
+        if (!shown?.synced || !lineEls.length) return;
+        const i = lineIndexAt(shown.lines, Spicetify.Player.getProgress());
+        const moved = i !== current;
+        if (moved) {
+            lineEls[current]?.classList.remove("lyusic-current");
+            lineEls[i]?.classList.add("lyusic-current");
+            // A seek or a long jump: jump with it, like Spotify does.
+            if (Math.abs(i - current) > 3) snapNext = true;
+            current = i;
+        }
+        if (Date.now() - userScrolledAt < USER_SCROLL_HOLD) { following = false; return; }
+        if (moved || snapNext || !following) scrollToCurrent(snapNext ? "auto" : "smooth");
+    }
+
+    function scrollToCurrent(behavior) {
+        snapNext = false;
+        following = true;
+        const el = lineEls[Math.max(current, 0)];
+        if (!el) return;
+        const s = view.scroller;
+        const top = el.offsetTop + el.offsetHeight / 2 - s.clientHeight * 0.4;
+        s.scrollTo({ top: Math.max(0, top), behavior });
     }
 
     // ---------- settings ----------
@@ -531,8 +882,9 @@
         const root = document.createElement("div");
         root.className = "lyusic-settings";
         root.innerHTML = `
-            <p>Lyusic puts the lyrics in Latin letters and in English under every line.
-               It uses your own free Groq key. Make one at
+            <p>Lyusic shows a song's lyrics with a line in Latin letters and an English translation under each line.
+               Open it with the Lyusic button next to Spotify's lyrics button, or Cmd/Ctrl+Shift+L.</p>
+            <p>It translates with your own free Groq key. Make one at
                <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">console.groq.com/keys</a>.</p>
             <label>Groq API key<input type="password" name="key" placeholder="gsk_…" autocomplete="off" spellcheck="false"></label>
             <label class="check"><input type="checkbox" name="roman"> Show the lyrics in Latin letters</label>
@@ -551,26 +903,53 @@
             const key = field("key").value.trim();
             if (key) localStorage.setItem(KEY_STORE, key); else localStorage.removeItem(KEY_STORE);
             localStorage.setItem(SETTINGS_STORE, JSON.stringify({ roman: field("roman").checked, en: field("en").checked }));
-            if (cur) Object.assign(cur, { failures: 0, retryAt: 0, gaveUp: false });
-            keyComplaintShown = false;
+            if (cur) Object.assign(cur, { failures: 0, retryAt: 0, gaveUp: false, error: "" });
             Spicetify.PopupModal.hide();
             Spicetify.showNotification("Lyusic saved");
-            schedule();
+            refreshView();
         });
         field("clear").addEventListener("click", () => {
             cacheClear();
-            if (cur) Object.assign(cur, { result: null, failures: 0, retryAt: 0, gaveUp: false });
+            if (cur) Object.assign(cur, { result: null, failures: 0, retryAt: 0, gaveUp: false, error: "" });
             Spicetify.showNotification("Lyusic: saved translations cleared");
-            schedule();
+            refreshView();
         });
 
         Spicetify.PopupModal.display({ title: "Lyusic", content: root });
     }
 
     const CSS = `
-        .lyusic-tr { display: block; font-size: 0.55em; line-height: 1.35; font-weight: 600;
-                     margin-top: 0.3em; letter-spacing: normal; direction: ltr; unicode-bidi: isolate; }
-        .lyusic-tr .lyusic-en { opacity: 0.75; font-weight: 500; }
+        .lyusic-view { position: fixed; left: 0; right: 0; top: 64px; bottom: 90px; z-index: 90;
+                       display: flex; flex-direction: column; background: var(--spice-main, #121212);
+                       color: var(--spice-text, #fff); border-radius: 8px; overflow: hidden; }
+        .lyusic-view[hidden] { display: none; }
+        .lyusic-head { display: flex; align-items: flex-start; gap: 8px; padding: 20px 24px 12px;
+                       -webkit-app-region: no-drag; }
+        .lyusic-meta { flex: 1; min-width: 0; }
+        .lyusic-title { font-size: 20px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .lyusic-sub, .lyusic-status { font-size: 13px; color: var(--spice-subtext, #b3b3b3); margin-top: 2px; }
+        .lyusic-status:empty { display: none; }
+        .lyusic-status.lyusic-problem { color: #f3727f; }
+        .lyusic-icon { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 50%;
+                       background: transparent; color: var(--spice-subtext, #b3b3b3); cursor: pointer; }
+        .lyusic-icon:hover { color: var(--spice-text, #fff); background: rgba(255,255,255,0.08); }
+        .lyusic-scroller { position: relative; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 0 48px; }
+        .lyusic-message { padding: 48px 0; font-size: 22px; font-weight: 700; color: var(--spice-subtext, #b3b3b3); }
+        .lyusic-message[hidden] { display: none; }
+        .lyusic-list { padding: 16px 0 40vh; max-width: 900px; }
+        .lyusic-synced .lyusic-list { padding-top: 30vh; }
+        .lyusic-line { padding: 10px 0 14px; transition: opacity 0.25s ease; }
+        .lyusic-synced .lyusic-line { opacity: 0.45; cursor: pointer; }
+        .lyusic-synced .lyusic-line:hover { opacity: 0.8; }
+        .lyusic-synced .lyusic-line.lyusic-current { opacity: 1; }
+        .lyusic-rtl { text-align: right; }
+        .lyusic-words { font-size: 28px; line-height: 1.3; font-weight: 700; }
+        .lyusic-gap .lyusic-words { font-size: 22px; }
+        .lyusic-roman, .lyusic-en { font-size: 17px; line-height: 1.4; margin-top: 4px; unicode-bidi: isolate; }
+        .lyusic-roman { font-weight: 600; }
+        .lyusic-en { font-weight: 500; color: var(--spice-subtext, #b3b3b3); }
+        .lyusic-current .lyusic-en { color: var(--spice-text, #fff); opacity: 0.85; }
+        .lyusic-roman:empty, .lyusic-en:empty { display: none; }
         .lyusic-settings { display: flex; flex-direction: column; gap: 14px; font-size: 14px; line-height: 1.5; }
         .lyusic-settings label { display: flex; flex-direction: column; gap: 6px; font-weight: 700; }
         .lyusic-settings label.check { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; }
@@ -585,22 +964,43 @@
 
     const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-    /** The profile-menu entry. Spicetify builds Menu after Spotify's React loads, so it may come late. */
-    async function addMenuItem() {
-        for (let tries = 0; tries < 100 && !Spicetify.Menu?.Item; tries++) await sleep(300);
+    /** Waits for a Spicetify part that is built after Spotify's own code loads; null if it never comes. */
+    async function whenReady(get) {
+        for (let tries = 0; tries < 100; tries++) {
+            const got = get();
+            if (got) return got;
+            await sleep(300);
+        }
+        return null;
+    }
+
+    /** The Lyusic button next to Spotify's lyrics button. Without it, Cmd/Ctrl+Shift+L still opens the page. */
+    async function addButton() {
+        const Button = await whenReady(() => Spicetify.Playbar?.Button);
         try {
-            new Spicetify.Menu.Item("Lyusic", false, openSettings).register();
+            button = new Button("Lyusic lyrics", ICON, toggleView, false, viewOpen);
+            button.register(); // the constructor registers too; doing it again is harmless
         } catch (e) {
-            console.warn("[lyusic] no profile-menu entry; use Ctrl/Cmd+Shift+L", e);
+            button = null;
+            console.warn("[lyusic] no play-bar button; use Ctrl/Cmd+Shift+L", e);
+        }
+    }
+
+    /** "Lyusic settings" in the profile menu. Optional. */
+    async function addMenuItem() {
+        const Item = await whenReady(() => Spicetify.Menu?.Item);
+        try {
+            new Item("Lyusic settings", false, openSettings).register();
+        } catch (e) {
+            console.warn("[lyusic] no profile-menu entry; settings are in the Lyusic page (⚙)", e);
         }
     }
 
     async function start() {
-        // Only what translation itself needs. The menu entry is optional and must not hold this up.
+        // Only what Lyusic itself needs. The button and the menu entry may come later and must not hold this up.
         const needs = {
-            "Spicetify.Player": () => window.Spicetify?.Player?.addEventListener,
+            "Spicetify.Player": () => window.Spicetify?.Player?.addEventListener && window.Spicetify.Player.getProgress,
             "Spicetify.CosmosAsync": () => window.Spicetify?.CosmosAsync,
-            "Spicetify.Platform": () => window.Spicetify?.Platform,
             "Spicetify.PopupModal": () => window.Spicetify?.PopupModal,
             "document.body": () => document.body,
         };
@@ -615,15 +1015,20 @@
         style.textContent = CSS;
         document.head.appendChild(style);
 
+        addButton();
         addMenuItem();
         document.addEventListener("keydown", e => {
             if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === "KeyL") {
                 e.preventDefault();
-                openSettings();
+                toggleView();
+            } else if (e.key === "Escape" && viewOpen && !document.querySelector(".lyusic-settings")
+                && !e.target?.closest?.("input, textarea, [contenteditable]")) {
+                closeView();
             }
         });
         Spicetify.Player.addEventListener("songchange", onSong);
-        new MutationObserver(onMutations).observe(document.body, { childList: true, subtree: true, characterData: true });
+        // Going anywhere else in Spotify closes the page, as Spotify's own lyrics page does.
+        whenReady(() => Spicetify.Platform?.History?.listen).then(ok => { if (ok) Spicetify.Platform.History.listen(() => closeView()); });
         onSong();
         console.log(`[lyusic] ${VERSION} ready`);
         // A key typed into the Lyusic app is written in front of this file as LYUSIC_PRESET_KEY.
@@ -632,9 +1037,6 @@
         if (preset && preset !== localStorage.getItem(PRESET_STORE)) {
             localStorage.setItem(KEY_STORE, preset);
             localStorage.setItem(PRESET_STORE, preset);
-        }
-        if (!localStorage.getItem(KEY_STORE)) {
-            Spicetify.showNotification("Lyusic is on. Add your Groq key: profile menu → Lyusic, or Cmd/Ctrl+Shift+L");
         }
     }
 

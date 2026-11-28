@@ -1,7 +1,8 @@
 # Lyusic
 
-Read Spotify lyrics you can't read. Under every lyric line, Lyusic shows the line in Latin letters
-(so Urdu reads like `pata nahi chala, hum badal gaye`) and an English translation.
+Read song lyrics you can't read. Lyusic adds its own lyrics page to Spotify: under every line it shows the
+line in Latin letters (so Urdu reads like `pata nahi chala, hum badal gaye`) and an English translation.
+The lyrics come from Spotify, or from LRCLIB or Netease when Spotify has none, and the page follows the song.
 
 It runs inside the Spotify desktop app on Windows and Mac. Translations come from Groq with your own
 free key. Each song is translated once, in one request, with the whole song as context, and then
@@ -15,7 +16,8 @@ saved on your computer.
    **More info**, then **Run anyway**. On a Mac, if it says it can't be opened, go to
    System Settings → Privacy & Security and click **Open Anyway**.
 3. Paste a free key from [console.groq.com/keys](https://console.groq.com/keys) and click **Install**.
-4. Play a song in Spotify and open its lyrics.
+4. Play a song in Spotify and click the Lyusic button in the play bar, next to Spotify's lyrics button
+   (or press Cmd+Shift+L on a Mac, Ctrl+Shift+L on Windows). The ⚙ on that page has the settings.
 
 The app does the rest by itself: it installs Spotify if you don't have it, closes and reopens Spotify,
 and adds Lyusic. Spotify from the Microsoft Store can't load add-ons (Windows locks its folder), so
@@ -38,6 +40,7 @@ the way it was.
 npm test                                   # lyusic.js: unit and page tests
 cd app && npm test                         # the app: install and repair flows
 GROQ_API_KEY=gsk_... node scripts/try.js   # live check against Groq with a few Urdu lines
+node scripts/sources.js                    # live check of LRCLIB and Netease on a list of songs
 sh install.sh ./lyusic.js                  # Mac: put your local lyusic.js into Spotify directly
 ```
 

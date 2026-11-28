@@ -1,97 +1,298 @@
-// Runs the real lyusic.js on test/dom.html (a Spotify-like page with mocked Spicetify and Groq)
-// in jsdom, and checks what it put on the page.
+// Runs the real lyusic.js in jsdom on a stand-in for Spotify (a mocked Spicetify, Groq, LRCLIB and
+// Netease) and checks the Lyusic page: the play-bar button, the lines and their translations,
+// following the song, seeking, song changes, songs with no lyrics, settings and problems.
+// Every lyric line here is invented for the test.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { JSDOM } = require("jsdom");
 
-test("lyusic.js on a Spotify-like page", async () => {
-    const src = fs.readFileSync(path.join(__dirname, "..", "lyusic.js"), "utf8");
-    const html = fs.readFileSync(path.join(__dirname, "dom.html"), "utf8")
-        .replace('<script src="../lyusic.js"></script>', () => `<script>${src}</script>`);
+const SRC = fs.readFileSync(path.join(__dirname, "..", "lyusic.js"), "utf8");
+const wait = ms => new Promise(r => setTimeout(r, ms));
+// Values made inside the page are compared as JSON (they come from another realm).
+const same = (actual, expected, msg) => assert.equal(JSON.stringify(actual), JSON.stringify(expected), msg);
+// Every page is closed at the end even when a test fails, so its timers cannot keep Node running.
+const pages = [];
+test.after(() => pages.forEach(w => w.close()));
+
+// The page's mocks. `__t` is how the tests drive it and read what happened.
+const MOCKS = `
+const t = window.__t = { pos: 0, seeks: [], songListeners: [], history: [], buttons: [], scrolls: [], groq: [], notes: [], modal: null, groqStatus: 200 };
+Element.prototype.scrollTo = function (o) { t.scrolls.push({ top: o.top, behavior: o.behavior }); };
+const TRACKS = {
+    A: { uri: "spotify:track:aaa", name: "Raat Ki Baat", artists: [{ name: "Test Singer" }], album: { name: "Night Songs" }, duration: { milliseconds: 200000 } },
+    B: { uri: "spotify:track:bbb", name: "Bee Song", artists: [{ name: "Bee Singer" }], album: { name: "Bee Album" }, duration: { milliseconds: 180000 } },
+    C: { uri: "spotify:track:ccc", name: "Silent Song", artists: [{ name: "Nobody" }], album: { name: "None" }, duration: { milliseconds: 150000 } },
+    D: { uri: "spotify:episode:ddd", name: "A Podcast", artists: [{ name: "Host" }] },
+};
+const SPOTIFY_A = { lyrics: { syncType: "LINE_SYNCED", language: "ur", lines: [
+    { startTimeMs: "1000", words: "پہلی لائن یہاں" }, { startTimeMs: "4000", words: "doosri line yahan" },
+    { startTimeMs: "7000", words: "♪" }, { startTimeMs: "9000", words: "teesri line yahan" }, { startTimeMs: "12000", words: "I love you" } ] } };
+t.play = key => { Spicetify.Player.data = { item: TRACKS[key] }; t.songListeners.forEach(f => f()); };
+
+const realFetch = window.fetch;
+window.fetch = async (url, init) => {
+    url = String(url);
+    if (url.includes("api.groq.com")) {
+        const sent = JSON.parse(JSON.parse(init.body).messages[1].content).lines;
+        t.groq.push(sent.map(l => l.text));
+        if (t.groqStatus !== 200) return new Response(JSON.stringify({ error: { message: "nope" } }), { status: t.groqStatus });
+        const lines = sent.map(({ i, text }) => text === "I love you" ? { i, roman: "", en: "I love you" } : { i, roman: "roman " + text, en: "english " + text });
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ lines }) } }] }), { status: 200 });
+    }
+    if (url.startsWith("https://lrclib.net/api/get?") && url.includes("Bee+Song")) {
+        return new Response(JSON.stringify({ trackName: "Bee Song", artistName: "Bee Singer", duration: 180,
+            syncedLyrics: "[00:02.00]bee ki pehli line\\n[00:05.00]bee ki doosri line" }), { status: 200 });
+    }
+    if (url.startsWith("https://lrclib.net/api/search?")) return new Response("[]", { status: 200 });
+    if (url.startsWith("https://lrclib.net/")) return new Response("{}", { status: 404 });
+    return realFetch(url, init);
+};
+
+window.Spicetify = {
+    Player: {
+        data: { item: TRACKS.A },
+        addEventListener: (type, f) => { if (type === "songchange") t.songListeners.push(f); },
+        getProgress: () => t.pos,
+        getDuration: () => 200000,
+        seek: ms => t.seeks.push(ms),
+    },
+    Platform: { version: "1.2.3", History: { listen: f => t.history.push(f) } },
+    CosmosAsync: {
+        get: async url => {
+            if (url.includes("color-lyrics/v2/track/aaa")) return SPOTIFY_A;
+            if (url.includes("color-lyrics")) throw new Error("404 no lyrics");
+            if (url.startsWith("https://music.163.com/api/search/get")) return { result: { songs: [] } };
+            throw new Error("unexpected " + url);
+        },
+    },
+    PopupModal: { display: o => { t.modal = o.content; document.body.appendChild(o.content); }, hide: () => { t.modal?.remove(); t.modal = null; } },
+    showNotification: (msg, isError) => t.notes.push({ msg, isError: !!isError }),
+};
+// The play bar and the profile menu arrive late, as Spicetify builds them after Spotify loads.
+setTimeout(() => {
+    Spicetify.Playbar = { Button: class {
+        constructor(label, icon, onClick, disabled, active) {
+            Object.assign(this, { label, icon, onClick, disabled, active });
+            this.element = document.createElement("button");
+            this.element.onclick = () => this.onClick(this);
+        }
+        register() { if (!t.buttons.includes(this)) t.buttons.push(this); document.getElementById("playbar").appendChild(this.element); }
+    } };
+    Spicetify.Menu = { Item: class { constructor(name, on, click) { this.name = name; this.click = click; } register() { t.menu = this; } } };
+}, 300);`;
+
+async function boot({ key = "gsk_test" } = {}) {
     const errors = [];
-    const dom = new JSDOM(html, {
+    const dom = new JSDOM(`<!doctype html><meta charset="utf-8"><body>
+        <div id="spotify-lyrics"><div class="line">پہلی لائن یہاں</div><div class="line">doosri line yahan</div></div>
+        <footer id="playbar"></footer>
+        <script>localStorage.clear(); ${key ? `localStorage.setItem("lyusic:key", ${JSON.stringify(key)});` : ""}</script>
+        <script>${MOCKS}</script><script>${SRC}</script></body>`, {
         url: "https://xpui.app.spotify.com/",
         runScripts: "dangerously",
         pretendToBeVisual: true,
         beforeParse(window) {
             window.Response = Response;
             window.addEventListener("error", e => errors.push(e.message));
+            window.addEventListener("unhandledrejection", e => errors.push(String(e.reason)));
         },
     });
+    pages.push(dom.window);
+    await wait(700);
     const { document } = dom.window;
-    await new Promise(r => setTimeout(r, 5500));
+    const t = dom.window.__t;
+    const q = sel => document.querySelector(sel);
+    const lines = () => [...document.querySelectorAll(".lyusic-line")];
+    const keydown = init => document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { bubbles: true, ...init }));
+    return { dom, document, t, q, lines, keydown, errors, view: () => q(".lyusic-view") };
+}
 
-    assert.deepEqual(errors, [], "no script errors");
-    const log = JSON.parse(document.body.dataset.log);
-    const boxes = [...document.querySelectorAll(".lyusic-tr")];
-    const texts = boxes.map(b => b.textContent);
+test("the Lyusic page: button, lines, translations, following the song, seeking", async () => {
+    const { dom, t, q, lines, errors, view } = await boot();
 
-    // One lyrics request, to Spotify's lyrics endpoint for this track.
-    const lyricsCalls = log.filter(e => e.lyricsUrl);
-    assert.equal(lyricsCalls.length, 1);
-    assert.match(lyricsCalls[0].lyricsUrl, /color-lyrics\/v2\/track\/abc123/);
-    // One Groq call for the whole song, with the key, all 5 lines, the right model.
-    assert.deepEqual(log.filter(e => e.model), [{ model: "openai/gpt-oss-120b", lines: 5, auth: "Bearer gsk_test" }]);
-    // The menu entry arrived late and still got registered; no error was shown.
-    assert.ok(log.some(e => e.menu === "Lyusic"), "menu entry registered: " + JSON.stringify(log));
-    assert.ok(!log.some(e => e.isError), "no error notifications: " + JSON.stringify(log));
+    // Before it is opened: a button in the play bar, no page, no translating, Spotify's lyrics untouched.
+    assert.equal(t.buttons.length, 1, "one play-bar button");
+    assert.equal(t.buttons[0].label, "Lyusic lyrics");
+    assert.ok(t.buttons[0].icon.includes("<svg"));
+    assert.equal(t.buttons[0].active, false);
+    assert.ok(!view() || view().hidden, "page not shown");
+    assert.equal(t.groq.length, 0, "nothing translated before the page is opened");
+    assert.equal(t.menu?.name, "Lyusic settings");
 
-    // Line 0 (plain text), line 1 (word spans), line 3 (rendered later) are decorated.
-    // Line 2's element was reused for other text, so its box is gone. The English line gets none.
-    assert.equal(boxes.length, 3, "three decorated lines: " + JSON.stringify(texts));
-    assert.ok(texts.includes("roman 0english 0"));
-    assert.ok(texts.includes("roman 1english 1"));
-    assert.ok(texts.includes("roman 3english 3"));
-    assert.equal(document.getElementById("late").querySelector(".lyusic-tr").textContent, "roman 3english 3");
-    assert.equal(document.getElementById("reused").querySelector(".lyusic-tr"), null, "stale line removed");
-    assert.equal(document.getElementById("title").querySelector(".lyusic-tr"), null, "song title untouched");
-    // Urdu is right-to-left, so the Latin lines are right-aligned under it.
-    assert.ok(boxes.every(b => b.style.textAlign === "right"));
-    // The two lines inside each box: the Latin-letters line, then the English one.
-    assert.deepEqual([...boxes[0].children].map(c => c.className), ["lyusic-roman", "lyusic-en"]);
+    // Open it with the button.
+    t.buttons[0].element.click();
+    await wait(300);
+    assert.equal(view().hidden, false);
+    assert.equal(t.buttons[0].active, true);
+    assert.equal(q(".lyusic-title").textContent, "Raat Ki Baat");
+    assert.equal(q(".lyusic-sub").textContent, "Test Singer · Lyrics from Spotify");
+    assert.equal(lines().length, 5, "four lines and one pause");
+    assert.equal(lines()[2].textContent, "♪");
+    assert.ok(lines()[0].classList.contains("lyusic-rtl"), "Urdu line is right-aligned");
+    assert.ok(!lines()[1].classList.contains("lyusic-rtl"));
 
-    // Cmd+Shift+L opens settings with both lines ticked by default.
-    assert.ok(!log.some(e => e.modal), "settings not opened when a key is saved");
-    document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { code: "KeyL", metaKey: true, shiftKey: true }));
-    const modal = dom.window.__modal;
-    assert.ok(modal, "settings opened by the shortcut");
-    assert.equal(modal.querySelector('[name="roman"]').checked, true);
-    assert.equal(modal.querySelector('[name="en"]').checked, true);
-    assert.equal(modal.querySelector('[name="key"]').value, "gsk_test");
+    // One Groq request with the four lines with words; each line gets its translation.
+    same(t.groq, [["پہلی لائن یہاں", "doosri line yahan", "teesri line yahan", "I love you"]]);
+    const under = el => [el.querySelector(".lyusic-roman")?.textContent, el.querySelector(".lyusic-en")?.textContent];
+    same(under(lines()[0]), ["roman پہلی لائن یہاں", "english پہلی لائن یہاں"]);
+    same(under(lines()[1]), ["", "english doosri line yahan"], "no Latin-letters line for a line already in Latin letters");
+    same(under(lines()[4]), ["", ""], "an English line gets nothing under it");
+    assert.equal(q(".lyusic-status").textContent, "");
 
-    // Every time the sung line moves on, Spotify throws away the line that just ended and the one
-    // that starts, and draws both again as new elements (a line inside a wrapper). The translation
-    // must already be on the new element when the browser paints, i.e. right after the DOM change
-    // (before any timer), or the line shows without it and Spotify scrolls with the wrong height.
-    const lineEl = boxes[0].parentElement;
-    const lineText = lineEl.firstChild.data;
-    const redrawn = document.createElement("div");
-    redrawn.innerHTML = '<div class="text"></div>';
-    redrawn.firstChild.textContent = lineText;
-    lineEl.replaceWith(redrawn);
-    await Promise.resolve(); // mutation observers have run; no timer has
-    assert.equal(redrawn.querySelector(".lyusic-tr")?.textContent, "roman 0english 0",
-        "translation on the redrawn line before the next frame");
-    await new Promise(r => setTimeout(r, 400)); // and the full scan after it leaves it alone
-    assert.equal(redrawn.querySelectorAll(".lyusic-tr").length, 1);
-    assert.equal(redrawn.querySelector(".lyusic-tr").textContent, "roman 0english 0");
+    // Following the song: one highlighted line, glided to; a long jump jumps.
+    const currentIndex = () => lines().findIndex(l => l.classList.contains("lyusic-current"));
+    assert.equal(currentIndex(), -1, "nothing sung yet at 0:00");
+    t.pos = 4500;
+    await wait(100);
+    assert.equal(currentIndex(), 1);
+    assert.equal(lines().filter(l => l.classList.contains("lyusic-current")).length, 1);
+    assert.equal(t.scrolls.at(-1).behavior, "smooth");
+    t.pos = 7200;
+    await wait(100);
+    assert.equal(currentIndex(), 2, "the pause is highlighted during the break");
+    t.pos = 1000;
+    await wait(100);
+    t.pos = 12500;
+    await wait(100);
+    assert.equal(currentIndex(), 4);
+    assert.equal(t.scrolls.at(-1).behavior, "auto", "a jump of four lines jumps");
+
+    // Clicking a line plays from it.
+    lines()[3].click();
+    same(t.seeks, [9000]);
+
+    // Scrolling by hand: the page stops following for 4 seconds, then glides back.
+    const before = t.scrolls.length;
+    q(".lyusic-scroller").dispatchEvent(new dom.window.Event("wheel"));
+    t.pos = 4500;
+    await wait(200);
+    assert.equal(currentIndex(), 1, "still highlights");
+    assert.equal(t.scrolls.length, before, "but does not scroll while the listener scrolls");
+    await wait(4100);
+    assert.equal(t.scrolls.length, before + 1, "then glides back once");
+    assert.equal(t.scrolls.at(-1).behavior, "smooth");
+
+    assert.deepEqual(errors, []);
+    assert.ok(!t.notes.some(n => n.isError), "no error pop-ups: " + JSON.stringify(t.notes));
     dom.window.close();
+});
+
+test("song changes: other sources, no lyrics, podcasts, cached translations; Spotify's own screen untouched", async () => {
+    const { dom, document, t, q, lines, errors } = await boot();
+    t.buttons[0].element.click();
+    await wait(300);
+    assert.equal(t.groq.length, 1);
+
+    // Spotify has none: LRCLIB's.
+    t.play("B");
+    await wait(300);
+    assert.equal(q(".lyusic-title").textContent, "Bee Song");
+    assert.equal(q(".lyusic-sub").textContent, "Bee Singer · Lyrics from LRCLIB");
+    same(lines().map(l => l.querySelector(".lyusic-words").textContent), ["bee ki pehli line", "bee ki doosri line"]);
+    assert.equal(t.groq.length, 2);
+    assert.equal(lines()[0].querySelector(".lyusic-en").textContent, "english bee ki pehli line");
+
+    // Nobody has any.
+    t.play("C");
+    await wait(300);
+    assert.equal(q(".lyusic-message").textContent, "No lyrics found for this song.");
+    assert.equal(q(".lyusic-message").hidden, false);
+    assert.equal(lines().length, 0);
+    assert.equal(q(".lyusic-status").textContent, "");
+    assert.equal(t.groq.length, 2, "nothing to translate");
+
+    // Not a song.
+    t.play("D");
+    await wait(100);
+    assert.equal(q(".lyusic-message").textContent, "Lyusic shows lyrics for songs.");
+
+    // Back to the first song: its translation comes from the cache, not Groq.
+    t.play("A");
+    await wait(300);
+    assert.equal(q(".lyusic-message").hidden, true);
+    assert.equal(lines().length, 5);
+    assert.equal(lines()[0].querySelector(".lyusic-en").textContent, "english پہلی لائن یہاں");
+    assert.equal(t.groq.length, 2, "replayed song costs nothing");
+
+    // Lyusic no longer touches Spotify's own lyrics screen.
+    assert.equal(document.querySelector("#spotify-lyrics .lyusic-tr, #spotify-lyrics [class^=lyusic]"), null);
+    assert.equal(document.getElementById("spotify-lyrics").children.length, 2);
+
+    assert.deepEqual(errors, []);
+    assert.ok(!t.notes.some(n => n.isError));
+    dom.window.close();
+});
+
+test("closing and opening: Esc, the shortcut, going elsewhere in Spotify; settings from the page", async () => {
+    const { dom, t, q, lines, keydown, errors, view } = await boot();
+    keydown({ code: "KeyL", key: "L", metaKey: true, shiftKey: true });
+    await wait(300);
+    assert.equal(view().hidden, false, "Cmd+Shift+L opens");
+    keydown({ key: "Escape" });
+    assert.equal(view().hidden, true, "Esc closes");
+    assert.equal(t.buttons[0].active, false);
+    keydown({ code: "KeyL", key: "L", ctrlKey: true, shiftKey: true });
+    assert.equal(view().hidden, false, "Ctrl+Shift+L opens");
+    t.history.forEach(f => f({ pathname: "/search" }));
+    assert.equal(view().hidden, true, "going elsewhere in Spotify closes it");
+
+    // Settings from the gear: turning English off hides the English lines.
+    t.buttons[0].element.click();
+    await wait(300);
+    q('.lyusic-view [name="settings"]').click();
+    assert.ok(t.modal, "settings opened");
+    assert.equal(t.modal.querySelector('[name="key"]').value, "gsk_test");
+    keydown({ key: "Escape" });
+    assert.equal(view().hidden, false, "Esc with settings open leaves the page alone");
+    t.modal.querySelector('[name="en"]').checked = false;
+    t.modal.querySelector('[name="save"]').click();
+    assert.equal(lines()[1].querySelector(".lyusic-en").textContent, "");
+    assert.equal(lines()[0].querySelector(".lyusic-roman").textContent, "roman پہلی لائن یہاں");
+    q('.lyusic-view [name="close"]').click();
+    assert.equal(view().hidden, true, "the ✕ closes");
+
+    assert.deepEqual(errors, []);
+    dom.window.close();
+});
+
+test("problems are said quietly in the page: no key, a wrong key", async () => {
+    {
+        const { dom, t, q, errors } = await boot({ key: "" });
+        t.buttons[0].element.click();
+        await wait(300);
+        assert.ok(t.modal, "settings open to ask for a key");
+        assert.equal(q(".lyusic-status").textContent, "Add your Groq key in Lyusic settings (⚙) to see translations.");
+        assert.equal(t.groq.length, 0);
+        assert.deepEqual(errors, []);
+        dom.window.close();
+    }
+    {
+        const { dom, t, q, errors } = await boot();
+        t.groqStatus = 401;
+        t.buttons[0].element.click();
+        await wait(300);
+        assert.equal(q(".lyusic-status").textContent, "Groq did not accept the key. Check it in Lyusic settings (⚙).");
+        assert.ok(q(".lyusic-status").classList.contains("lyusic-problem"));
+        assert.equal(t.groq.length, 1, "a wrong key is not retried");
+        assert.ok(!t.notes.some(n => n.isError), "no pop-up");
+        assert.deepEqual(errors, []);
+        dom.window.close();
+    }
 });
 
 // The Lyusic app writes the key in front of lyusic.js as LYUSIC_PRESET_KEY.
 test("a key from the Lyusic app reaches Spotify, once per new key", async () => {
-    const src = fs.readFileSync(path.join(__dirname, "..", "lyusic.js"), "utf8");
-    const stub = `window.Spicetify = { Player: { data: null, addEventListener() {} }, Platform: {}, CosmosAsync: {},
+    const stub = `window.Spicetify = { Player: { data: null, addEventListener() {}, getProgress: () => 0 }, Platform: {}, CosmosAsync: {},
         PopupModal: { display() {}, hide() {} }, showNotification() {} };`;
     // `stored`: what Spotify already had in localStorage before this start.
     async function startWith(preset, stored) {
         const before = Object.entries(stored).map(([k, v]) => `localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)});`).join("");
         const dom = new JSDOM(`<!doctype html><body><script>localStorage.clear();${before}${stub}</script>`
-            + `<script>window.LYUSIC_PRESET_KEY = ${JSON.stringify(preset)};</script><script>${src}</script></body>`,
+            + `<script>window.LYUSIC_PRESET_KEY = ${JSON.stringify(preset)};</script><script>${SRC}</script></body>`,
             { url: "https://xpui.app.spotify.com/", runScripts: "dangerously" });
-        await new Promise(r => setTimeout(r, 500));
+        await wait(500);
         const key = dom.window.localStorage.getItem("lyusic:key");
         dom.window.close();
         return key;
