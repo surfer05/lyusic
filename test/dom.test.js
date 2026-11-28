@@ -70,16 +70,14 @@ window.Spicetify = {
     PopupModal: { display: o => { t.modal = o.content; document.body.appendChild(o.content); }, hide: () => { t.modal?.remove(); t.modal = null; } },
     showNotification: (msg, isError) => t.notes.push({ msg, isError: !!isError }),
 };
-// The play bar and the profile menu arrive late, as Spicetify builds them after Spotify loads.
+// Spotify's play bar (its lyrics button inside a tooltip wrapper) arrives late, as React draws it;
+// so does Spicetify's profile menu.
+t.drawPlaybar = () => {
+    document.getElementById("playbar").innerHTML = '<div class="row"><button id="queue">Q</button>'
+        + '<span class="tip"><button id="spotify-lyrics-button" data-testid="lyrics-button">M</button></span><button id="volume">V</button></div>';
+};
 setTimeout(() => {
-    Spicetify.Playbar = { Button: class {
-        constructor(label, icon, onClick, disabled, active) {
-            Object.assign(this, { label, icon, onClick, disabled, active });
-            this.element = document.createElement("button");
-            this.element.onclick = () => this.onClick(this);
-        }
-        register() { if (!t.buttons.includes(this)) t.buttons.push(this); document.getElementById("playbar").appendChild(this.element); }
-    } };
+    t.drawPlaybar();
     Spicetify.Menu = { Item: class { constructor(name, on, click) { this.name = name; this.click = click; } register() { t.menu = this; } } };
 }, 300);`;
 
@@ -100,32 +98,37 @@ async function boot({ key = "gsk_test" } = {}) {
         },
     });
     pages.push(dom.window);
-    await wait(700);
+    await wait(1500);
     const { document } = dom.window;
     const t = dom.window.__t;
     const q = sel => document.querySelector(sel);
     const lines = () => [...document.querySelectorAll(".lyusic-line")];
     const keydown = init => document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { bubbles: true, ...init }));
-    return { dom, document, t, q, lines, keydown, errors, view: () => q(".lyusic-view") };
+    const button = () => q(".lyusic-button");
+    return { dom, document, t, q, lines, keydown, errors, button, view: () => q(".lyusic-view") };
 }
 
 test("the Lyusic page: button, lines, translations, following the song, seeking", async () => {
-    const { dom, t, q, lines, errors, view } = await boot();
+    const { dom, document, t, q, lines, errors, view, button } = await boot();
 
-    // Before it is opened: a button in the play bar, no page, no translating, Spotify's lyrics untouched.
-    assert.equal(t.buttons.length, 1, "one play-bar button");
-    assert.equal(t.buttons[0].label, "Lyusic lyrics");
-    assert.ok(t.buttons[0].icon.includes("<svg"));
-    assert.equal(t.buttons[0].active, false);
+    // Before it is opened: one button, just before Spotify's lyrics button (outside its wrapper),
+    // no page, no translating.
+    assert.equal(document.querySelectorAll(".lyusic-button").length, 1);
+    assert.equal(button().nextElementSibling, q(".tip"), "right before Spotify's lyrics button");
+    assert.equal(button().parentElement, q("#playbar .row"));
+    assert.equal(button().getAttribute("aria-label"), "Lyusic lyrics");
+    assert.ok(button().innerHTML.includes("<svg"));
+    assert.ok(!button().classList.contains("lyusic-on"));
     assert.ok(!view() || view().hidden, "page not shown");
     assert.equal(t.groq.length, 0, "nothing translated before the page is opened");
     assert.equal(t.menu?.name, "Lyusic settings");
 
     // Open it with the button.
-    t.buttons[0].element.click();
+    button().click();
     await wait(300);
     assert.equal(view().hidden, false);
-    assert.equal(t.buttons[0].active, true);
+    assert.ok(button().classList.contains("lyusic-on"));
+    assert.equal(button().getAttribute("aria-pressed"), "true");
     assert.equal(q(".lyusic-title").textContent, "Raat Ki Baat");
     assert.equal(q(".lyusic-sub").textContent, "Test Singer · Lyrics from Spotify");
     assert.equal(lines().length, 5, "four lines and one pause");
@@ -181,7 +184,7 @@ test("the Lyusic page: button, lines, translations, following the song, seeking"
 
 test("song changes: other sources, no lyrics, podcasts, cached translations; Spotify's own screen untouched", async () => {
     const { dom, document, t, q, lines, errors } = await boot();
-    t.buttons[0].element.click();
+    q(".lyusic-button").click();
     await wait(300);
     assert.equal(t.groq.length, 1);
 
@@ -232,14 +235,14 @@ test("closing and opening: Esc, the shortcut, going elsewhere in Spotify; settin
     assert.equal(view().hidden, false, "Cmd+Shift+L opens");
     keydown({ key: "Escape" });
     assert.equal(view().hidden, true, "Esc closes");
-    assert.equal(t.buttons[0].active, false);
+    assert.ok(!q(".lyusic-button").classList.contains("lyusic-on"));
     keydown({ code: "KeyL", key: "L", ctrlKey: true, shiftKey: true });
     assert.equal(view().hidden, false, "Ctrl+Shift+L opens");
     t.history.forEach(f => f({ pathname: "/search" }));
     assert.equal(view().hidden, true, "going elsewhere in Spotify closes it");
 
     // Settings from the gear: turning English off hides the English lines.
-    t.buttons[0].element.click();
+    q(".lyusic-button").click();
     await wait(300);
     q('.lyusic-view [name="settings"]').click();
     assert.ok(t.modal, "settings opened");
@@ -257,10 +260,41 @@ test("closing and opening: Esc, the shortcut, going elsewhere in Spotify; settin
     dom.window.close();
 });
 
+test("the button comes back when Spotify redraws its play bar, and floats when there is none", async () => {
+    const { dom, document, t, q, button, errors } = await boot();
+    const original = button();
+    t.drawPlaybar(); // React replaces the whole row
+    assert.equal(original.isConnected, false, "the redraw took it away");
+    await wait(1100);
+    assert.equal(document.querySelectorAll(".lyusic-button").length, 1);
+    assert.equal(button(), original, "the same button, put back");
+    assert.equal(button().nextElementSibling, q(".tip"), "back before Spotify's lyrics button");
+    assert.ok(!button().classList.contains("lyusic-floating"));
+
+    // A Spotify without that button: Lyusic's floats above the play bar, and still opens the page.
+    document.getElementById("playbar").innerHTML = "";
+    await wait(1100);
+    assert.equal(document.querySelectorAll(".lyusic-button").length, 1);
+    assert.ok(button().classList.contains("lyusic-floating"));
+    assert.equal(button().parentElement, document.body);
+    button().click();
+    await wait(300);
+    assert.equal(q(".lyusic-view").hidden, false);
+
+    // Spotify's button returns: so does the button's place.
+    t.drawPlaybar();
+    await wait(1100);
+    assert.equal(button().nextElementSibling, q(".tip"));
+    assert.ok(!button().classList.contains("lyusic-floating"));
+    assert.ok(button().classList.contains("lyusic-on"), "still shows the page is open");
+    assert.deepEqual(errors, []);
+    dom.window.close();
+});
+
 test("problems are said quietly in the page: no key, a wrong key", async () => {
     {
         const { dom, t, q, errors } = await boot({ key: "" });
-        t.buttons[0].element.click();
+        q(".lyusic-button").click();
         await wait(300);
         assert.ok(t.modal, "settings open to ask for a key");
         assert.equal(q(".lyusic-status").textContent, "Add your Groq key in Lyusic settings (⚙) to see translations.");
@@ -271,7 +305,7 @@ test("problems are said quietly in the page: no key, a wrong key", async () => {
     {
         const { dom, t, q, errors } = await boot();
         t.groqStatus = 401;
-        t.buttons[0].element.click();
+        q(".lyusic-button").click();
         await wait(300);
         assert.equal(q(".lyusic-status").textContent, "Groq did not accept the key. Check it in Lyusic settings (⚙).");
         assert.ok(q(".lyusic-status").classList.contains("lyusic-problem"));

@@ -673,7 +673,7 @@
     let following = true;   // the page keeps the sung line in view
     let userScrolledAt = 0;
     let frame = 0;
-    let button = null;
+    let button = null;      // the Lyusic button (see placeButton)
 
     function buildView() {
         if (view) return;
@@ -719,7 +719,7 @@
             }
             return null;
         };
-        const playbar = strip(button?.element) || strip(document.elementFromPoint?.(W / 2, H - 2));
+        const playbar = strip(button) || strip(document.elementFromPoint?.(W / 2, H - 2));
         const topbar = strip(document.elementFromPoint?.(W / 2, 2));
         const top = topbar && topbar.bottom < H / 3 ? topbar.bottom : 64;
         const bottom = playbar && playbar.top > (H * 2) / 3 ? H - playbar.top : 90;
@@ -728,7 +728,8 @@
     }
 
     function setButton(on) {
-        if (button) button.active = on;
+        button?.classList.toggle("lyusic-on", on);
+        button?.setAttribute("aria-pressed", String(on));
     }
 
     function openView() {
@@ -950,6 +951,12 @@
         .lyusic-en { font-weight: 500; color: var(--spice-subtext, #b3b3b3); }
         .lyusic-current .lyusic-en { color: var(--spice-text, #fff); opacity: 0.85; }
         .lyusic-roman:empty, .lyusic-en:empty { display: none; }
+        .lyusic-button { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0;
+                         border-radius: 50%; background: transparent; color: var(--spice-subtext, #b3b3b3); cursor: pointer; flex: none; }
+        .lyusic-button:hover { color: var(--spice-text, #fff); }
+        .lyusic-button.lyusic-on { color: #1ed760; }
+        .lyusic-button.lyusic-floating { position: fixed; right: 16px; bottom: 104px; z-index: 91; width: 40px; height: 40px;
+                         background: #282828; box-shadow: 0 4px 12px rgba(0,0,0,0.5); }
         .lyusic-settings { display: flex; flex-direction: column; gap: 14px; font-size: 14px; line-height: 1.5; }
         .lyusic-settings label { display: flex; flex-direction: column; gap: 6px; font-weight: 700; }
         .lyusic-settings label.check { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; }
@@ -974,15 +981,33 @@
         return null;
     }
 
-    /** The Lyusic button next to Spotify's lyrics button. Without it, Cmd/Ctrl+Shift+L still opens the page. */
-    async function addButton() {
-        const Button = await whenReady(() => Spicetify.Playbar?.Button);
-        try {
-            button = new Button("Lyusic lyrics", ICON, toggleView, false, viewOpen);
-            button.register(); // the constructor registers too; doing it again is harmless
-        } catch (e) {
-            button = null;
-            console.warn("[lyusic] no play-bar button; use Ctrl/Cmd+Shift+L", e);
+    /**
+     * The Lyusic button, just before Spotify's own lyrics button in the play bar. That button is found
+     * by its data-testid, which has stayed the same for years (Spicetify's own play-bar helper looks
+     * for a container this Spotify no longer has). Spotify redraws the play bar now and then, so the
+     * button is put back every second when needed. Without Spotify's button it floats above the play
+     * bar instead, and Cmd/Ctrl+Shift+L always works.
+     */
+    function placeButton() {
+        if (!button) {
+            button = document.createElement("button");
+            button.type = "button";
+            button.className = "lyusic-button";
+            button.title = "Lyusic lyrics (Cmd/Ctrl+Shift+L)";
+            button.setAttribute("aria-label", "Lyusic lyrics");
+            button.innerHTML = ICON;
+            button.addEventListener("click", toggleView);
+            setButton(viewOpen);
+        }
+        let anchor = document.querySelector('[data-testid="lyrics-button"]');
+        // Spotify may wrap its button (a tooltip wrapper): go up to the item in the row of buttons.
+        while (anchor?.parentElement && anchor.parentElement.childElementCount === 1 && anchor.parentElement !== document.body) anchor = anchor.parentElement;
+        if (anchor) {
+            button.classList.remove("lyusic-floating");
+            if (button.nextElementSibling !== anchor) anchor.before(button);
+        } else if (!button.isConnected || !button.classList.contains("lyusic-floating")) {
+            button.classList.add("lyusic-floating");
+            document.body.appendChild(button);
         }
     }
 
@@ -1015,7 +1040,8 @@
         style.textContent = CSS;
         document.head.appendChild(style);
 
-        addButton();
+        placeButton();
+        setInterval(placeButton, 1000);
         addMenuItem();
         document.addEventListener("keydown", e => {
             if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === "KeyL") {
