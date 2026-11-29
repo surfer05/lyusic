@@ -74,8 +74,18 @@ window.Spicetify = {
 // so does Spicetify's profile menu.
 t.drawPlaybar = () => {
     document.getElementById("playbar").innerHTML = '<div class="row"><button id="queue">Q</button>'
-        + '<span class="tip"><button id="spotify-lyrics-button" data-testid="lyrics-button">M</button></span><button id="volume">V</button></div>';
+        + '<span class="tip"><button id="spotify-lyrics-button" data-testid="lyrics-button" data-active="' + !!t.spotifyLyrics + '">M</button></span><button id="volume">V</button></div>';
 };
+// Spotify's lyrics button, as Spotify's code has it: shows its lyrics (going to /lyrics) or closes them
+// (going back), and says which in data-active. t.navLater: the going happens a moment later.
+document.addEventListener("click", e => {
+    const mic = e.target.closest?.('[data-testid="lyrics-button"]');
+    if (!mic) return;
+    t.spotifyLyrics = mic.dataset.active !== "true";
+    mic.dataset.active = String(t.spotifyLyrics);
+    const go = () => t.history.forEach(f => f({ pathname: t.spotifyLyrics ? "/lyrics" : "/" }));
+    if (t.navLater) setTimeout(go, 50); else go();
+});
 setTimeout(() => {
     t.drawPlaybar();
     Spicetify.Menu = { Item: class { constructor(name, on, click) { this.name = name; this.click = click; } register() { t.menu = this; } } };
@@ -323,6 +333,40 @@ test("the page covers only Spotify's middle area and follows its size; Spotify's
     assert.equal(view().hidden, false);
     assert.deepEqual(errors, []);
     dom.window.close();
+});
+
+test("one lyrics view at a time: opening Lyusic closes Spotify's own lyrics, and stays open", async () => {
+    for (const navLater of [false, true]) {
+        const { dom, t, q, view, button, errors } = await boot();
+        t.navLater = navLater;
+        q("#spotify-lyrics-button").click(); // the person opens Spotify's lyrics
+        await wait(100);
+        assert.equal(t.spotifyLyrics, true);
+
+        button().click(); // then Lyusic's
+        await wait(300);
+        assert.equal(t.spotifyLyrics, false, "Spotify's lyrics closed");
+        assert.equal(q("#spotify-lyrics-button").dataset.active, "false");
+        assert.equal(view().hidden, false, "Lyusic's page stays open though Spotify went back");
+        assert.ok(button().classList.contains("lyusic-on"));
+
+        // And the other way still: the person clicks Spotify's lyrics button.
+        q("#spotify-lyrics-button").click();
+        await wait(100);
+        assert.equal(view().hidden, true);
+        assert.equal(t.spotifyLyrics, true);
+        // Spotify's lyrics not showing: opening Lyusic leaves Spotify's button alone.
+        q("#spotify-lyrics-button").click();
+        await wait(100);
+        t.clicks = 0;
+        q("#spotify-lyrics-button").addEventListener("click", () => t.clicks++);
+        button().click();
+        await wait(100);
+        assert.equal(t.clicks, 0);
+        assert.equal(view().hidden, false);
+        assert.deepEqual(errors, []);
+        dom.window.close();
+    }
 });
 
 test("problems are said quietly in the page: no key, a wrong key", async () => {

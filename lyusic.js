@@ -674,6 +674,8 @@
     let userScrolledAt = 0;
     let frame = 0;
     let button = null;      // the Lyusic button (see placeButton)
+    let closingSpotifys = false; // Lyusic is clicking Spotify's lyrics button itself
+    let ignoreNavUntil = 0;      // ...and Spotify going back from its lyrics is not the person leaving
 
     function buildView() {
         if (view) return;
@@ -745,9 +747,22 @@
         button?.setAttribute("aria-pressed", String(on));
     }
 
+    /**
+     * One lyrics view at a time. Spotify's lyrics button says in data-active whether Spotify's own lyrics
+     * are showing; clicking it then closes them (and Spotify goes back), as the person's click would.
+     */
+    function closeSpotifyLyrics() {
+        const mic = document.querySelector('[data-testid="lyrics-button"][data-active="true"]');
+        if (!mic) return;
+        ignoreNavUntil = Date.now() + 1000;
+        closingSpotifys = true;
+        try { mic.click(); } finally { closingSpotifys = false; }
+    }
+
     function openView() {
         buildView();
         if (viewOpen) return;
+        closeSpotifyLyrics();
         placeView();
         viewOpen = true;
         view.root.hidden = false;
@@ -1056,9 +1071,9 @@
 
         placeButton();
         new MutationObserver(placeButton).observe(document.body, { childList: true, subtree: true });
-        // Spotify's lyrics button opens Spotify's own lyrics (in its side panel): one lyrics view at a time.
+        // Spotify's lyrics button opens Spotify's own lyrics: one lyrics view at a time.
         document.addEventListener("click", e => {
-            if (e.target.closest?.('[data-testid="lyrics-button"]')) closeView();
+            if (!closingSpotifys && e.target.closest?.('[data-testid="lyrics-button"]')) closeView();
         }, true);
         addMenuItem();
         document.addEventListener("keydown", e => {
@@ -1072,7 +1087,7 @@
         });
         Spicetify.Player.addEventListener("songchange", onSong);
         // Going anywhere else in Spotify closes the page, as Spotify's own lyrics page does.
-        whenReady(() => Spicetify.Platform?.History?.listen).then(ok => { if (ok) Spicetify.Platform.History.listen(() => closeView()); });
+        whenReady(() => Spicetify.Platform?.History?.listen).then(ok => { if (ok) Spicetify.Platform.History.listen(() => { if (Date.now() >= ignoreNavUntil) closeView(); }); });
         onSong();
         console.log(`[lyusic] ${VERSION} ready`);
         // A key typed into the Lyusic app is written in front of this file as LYUSIC_PRESET_KEY.
