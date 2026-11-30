@@ -114,6 +114,41 @@ test("a newer lyusic.js from the latest release wins over the one inside the app
     assert.equal(flow.source(ctx), newer, "a bad download never replaces a good file");
 });
 
+test("a new release is picked up at the next 5-minute check, not hours later; nothing is downloaded when there is none", async () => {
+    const { ctx } = world();
+    let latest = "0.2.0", downloads = 0;
+    const file = v => `console.log("Spicetify"); const VERSION = "${v}";`;
+    // GitHub answers /releases/latest with a redirect to the newest tag: a tiny request.
+    ctx.fetch = async (url, init) => {
+        assert.ok(init?.signal instanceof AbortSignal, "every request has a time limit, so a silent GitHub cannot hang the repair");
+        if (url.endsWith("/releases/latest")) {
+            assert.equal(init?.redirect, "manual");
+            return { status: 302, ok: false, headers: { get: h => (h === "location" ? `https://github.com/surfer05/lyusic/releases/tag/v${latest}` : null) } };
+        }
+        downloads++;
+        return { ok: true, text: async () => file(latest) };
+    };
+    await flow.refreshSource(ctx);
+    assert.equal(downloads, 0, "same version as the app's: nothing downloaded");
+    await flow.refreshSource(ctx);
+    assert.equal(downloads, 0, "and again 5 minutes later: still nothing");
+
+    latest = "0.3.1"; // a release, a moment after the last check
+    await flow.refreshSource(ctx);
+    assert.equal(downloads, 1, "downloaded at once");
+    assert.equal(flow.versionOf(flow.source(ctx)), "0.3.1");
+    await flow.refreshSource(ctx);
+    assert.equal(downloads, 1, "once");
+
+    // GitHub answers something else (down, or a changed page): the old 6-hour download still works.
+    ctx.fetch = async url => (url.endsWith("/releases/latest") ? { status: 500, ok: false, headers: { get: () => null } } : (downloads++, { ok: true, text: async () => file("0.3.2") }));
+    await flow.refreshSource(ctx);
+    assert.equal(downloads, 1, "checked recently: wait");
+    fs.writeFileSync(path.join(ctx.stateDir, "state.json"), JSON.stringify({ ...flow.loadState(ctx), checkedAt: Date.now() - 7 * 3600e3 }));
+    await flow.refreshSource(ctx);
+    assert.equal(flow.versionOf(flow.source(ctx)), "0.3.2");
+});
+
 test("helpers: preset key, Spicetify's last line, task XML", () => {
     assert.equal(withPresetKey("X", " gsk_z "), 'window.LYUSIC_PRESET_KEY = "gsk_z";\nX');
     assert.equal(withPresetKey("X", ""), "X");

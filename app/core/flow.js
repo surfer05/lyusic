@@ -5,8 +5,10 @@ const spotifyDefault = require("./spotify");
 const spicetifyLib = require("./spicetify");
 const helperDefault = require("./helper");
 
-const LATEST_URL = "https://github.com/surfer05/lyusic/releases/latest/download/lyusic.js";
-const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+const LATEST_PAGE = "https://github.com/surfer05/lyusic/releases/latest";
+const LATEST_URL = `${LATEST_PAGE}/download/lyusic.js`;
+const CHECK_EVERY_MS = 6 * 60 * 60 * 1000; // only when GitHub does not say which release is the latest
+const GIVE_UP_MS = 20_000; // a request GitHub never answers must not hold up the repair
 const JUST_STARTED_S = 6 * 60;
 
 const versionOf = src => (/const VERSION = "([0-9.]+)"/.exec(src || "") || [])[1] || "0";
@@ -49,12 +51,32 @@ function source(ctx) {
     return downloaded && newer(versionOf(downloaded), versionOf(bundled)) ? downloaded : bundled;
 }
 
-/** Fetch the latest release's lyusic.js at most every 6 hours (always when `force`). Never throws. */
-async function refreshSource(ctx, force = false) {
-    const state = loadState(ctx);
-    if (!force && state.checkedAt && Date.now() - state.checkedAt < CHECK_EVERY_MS) return;
+/** The latest release's version, from GitHub's redirect of /releases/latest to its tag; null if unknown. */
+async function latestVersion(fetchFn) {
     try {
-        const res = await (ctx.fetch || fetch)(LATEST_URL);
+        const res = await fetchFn(LATEST_PAGE, { redirect: "manual", signal: AbortSignal.timeout(GIVE_UP_MS) });
+        return (/\/releases\/tag\/v([0-9.]+)$/.exec(res.headers?.get?.("location") || "") || [])[1] || null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Gets the latest release's lyusic.js when it is newer than ours (always when `force`). The repair
+ * calls this every 5 minutes: it asks GitHub only for the latest release's name, a tiny request, and
+ * downloads the file only when that is newer. If GitHub does not say, the file is fetched at most
+ * every 6 hours instead. Never throws.
+ */
+async function refreshSource(ctx, force = false) {
+    const fetchFn = ctx.fetch || fetch;
+    const state = loadState(ctx);
+    if (!force) {
+        const latest = await latestVersion(fetchFn);
+        if (latest ? !newer(latest, versionOf(source(ctx)))
+            : state.checkedAt && Date.now() - state.checkedAt < CHECK_EVERY_MS) return;
+    }
+    try {
+        const res = await fetchFn(LATEST_URL, { signal: AbortSignal.timeout(GIVE_UP_MS) });
         if (res.ok) {
             const text = await res.text();
             if (versionOf(text) !== "0" && text.includes("Spicetify")) {

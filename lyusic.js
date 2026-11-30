@@ -12,7 +12,7 @@
 (function lyusic() {
     "use strict";
 
-    const VERSION = "0.3.0";
+    const VERSION = "0.3.1";
     const MODEL = "openai/gpt-oss-120b";
     const ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
     const KEY_STORE = "lyusic:key";
