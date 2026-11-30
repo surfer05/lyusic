@@ -36,22 +36,31 @@
         return key(a) === key(b);
     };
 
-    // Common English words. A song is skipped as English only when Spotify says "en" AND at least a
-    // fifth of its words are these: Spotify sometimes labels Hindi or Punjabi in Latin letters "en".
-    // With no language given (other sources), the bar is CLEARLY_ENGLISH.
+    // Common English words. A line of 4+ words is English when at least 15% of its words are these.
     const ENGLISH = new Set(("the you i a to and me my it in is of that on your we be for all love this just don't dont "
         + "can so but know like what with when never now get go got up no yeah baby out are was i'm im it's its "
-        + "not do one want feel need way time heart night tell say see make let our they she he her him").split(" "));
-    function looksEnglish(lines, min = 0.2) {
+        + "not do one want feel need way time heart night tell say see make let our they she he her him "
+        + "over down from have will if there where who how why every oh come back take give been at by as or an "
+        + "would could into them us his their then than too only still keep life world right gonna wanna think "
+        + "thought said gotta ain't can't won't i'll you're we're i've through again away off more some good bad "
+        + "little day tonight").split(" "));
+    /**
+     * Whether a song needs no translation: nearly every line (all but 5% of the lines of 4+ words) is
+     * English. Decided by line, not by the whole song, so a mostly-English song with a verse or a
+     * chorus in Portuguese, Spanish or Punjabi is translated; its English lines come back unchanged
+     * and are not shown twice. Measured on LRCLIB (scripts/sources.js): English songs have 0-7% other
+     * lines, mixed ones 14% and up. Spotify's own "en" label is not trusted alone: it says "en" for
+     * some Hindi or Punjabi in Latin letters.
+     */
+    function looksEnglish(lines) {
         // Lines in another script (Korean, Arabic, Devanagari…) mean the song is not English, however
         // many English words its chorus has.
         if (lines.filter(needsRoman).length > lines.length * 0.1) return false;
-        const words = lines.join(" ").toLowerCase().match(/[a-z']+/g) || [];
-        if (words.length < 10) return false;
-        return words.filter(w => ENGLISH.has(w)).length / words.length >= min;
+        const long = lines.map(l => l.toLowerCase().match(/[\p{L}']+/gu) || []).filter(w => w.length >= 4);
+        if (long.length < 3) return false;
+        const other = long.filter(w => w.filter(x => ENGLISH.has(x)).length / w.length < 0.15).length;
+        return other <= long.length * 0.05;
     }
-    // Lyrics from LRCLIB or Netease come without a language, so the words alone must be clearly English.
-    const CLEARLY_ENGLISH = 0.35;
 
     /** The distinct lines that have words in them, in song order. */
     function usefulLines(lines) {
@@ -599,10 +608,10 @@
         if (me.result || me.pending || !me.lines?.length) return;
         if (Date.now() < pausedUntil) return;
         if (me.gaveUp || (me.retryAt && Date.now() < me.retryAt)) return;
-        // English needs no translation. Spotify says "en" for some Hindi or Punjabi in Latin letters,
-        // so the words must look English too; with no language given, they must look clearly English.
+        // English needs no translation. A language other than English is always translated; "en" or
+        // none (LRCLIB, Netease) is checked line by line.
         const lang = me.lyrics?.lang;
-        if (lang === "en" ? looksEnglish(me.lines) : !lang && looksEnglish(me.lines, CLEARLY_ENGLISH)) { me.result = new Map(); return; }
+        if ((!lang || lang === "en") && looksEnglish(me.lines)) { me.result = new Map(); return; }
         const key = localStorage.getItem(KEY_STORE);
         if (!key) { askForKeyOnce(); return; }
         me.error = "";

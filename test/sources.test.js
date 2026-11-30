@@ -208,7 +208,25 @@ test("lineIndexAt: the last line that has started", () => {
 test("looksEnglish: a song in another script is never English, whatever its English chorus", () => {
     const korean = ["너를 생각해 오늘 밤", "I miss you baby I need you tonight", "별이 빛나는 밤에", "you know I want you so", "다시 만날 수 있을까"];
     assert.equal(L.looksEnglish(korean), false);
-    assert.equal(L.looksEnglish(korean, 0.35), false);
     const english = ["I don't know what you want from me", "But I need you tonight, baby", "Tell me that you love me too", "And I will be there for you"];
-    assert.equal(L.looksEnglish(english, 0.35), true);
+    assert.equal(L.looksEnglish(english), true);
+});
+
+test("looksEnglish: a song is English only when nearly every line is; a mostly-English song with a few lines in another language is translated", () => {
+    const chorus = ["I can feel it when you hold me tonight", "Every time you call my name I come back", "Baby you know I need you right now",
+        "Never let me go, never let me down", "We could run away and leave it all behind", "Tell me that you want me like I want you",
+        "Oh, yeah", "All night long we keep it moving on", "You and me until the morning light", "I don't want to say goodbye to you",
+        "Take my hand and never let it go", "This is how we feel when we are young", "Come on over, come on over here to me",
+        "So tell me what you really want from me", "Hold me close and never let me go"];
+    const portuguese = ["Vem dançar comigo até o sol nascer", "Eu quero ficar aqui na praia contigo", "A noite é nossa, meu amor querido"];
+    assert.equal(L.looksEnglish(chorus), true, "all English: no translation needed");
+    assert.equal(L.looksEnglish([...chorus, ...portuguese]), false, "3 of 18 lines Portuguese: translate");
+    const verse = ["I was walking down the street on a summer day", "You were standing there with the sun in your eyes",
+        "And I knew right then that I would never be the same", "We talked all night until the stars went out",
+        "Now I keep thinking of the way you smile at me", "If you want me I will be right here for you",
+        "There is nothing in the world that I would not do", "When the night comes I will hold you close to me",
+        "You are all I need, you are all I want", "Let it go, let it be, let it all come back to me"];
+    // 25 lines, one odd (4%, like Purple Rain's on LRCLIB).
+    assert.equal(L.looksEnglish([...chorus, ...verse, "Purple thunder rolling, purple thunder"]), true, "one odd line in an English song is still English");
+    assert.equal(L.looksEnglish(["Oh, yeah", "I love you", "Na na na"]), false, "too little to tell: translate");
 });

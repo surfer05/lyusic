@@ -1,6 +1,6 @@
 // Live check of the lyrics sources Lyusic uses when Spotify has no lyrics: LRCLIB and Netease,
 // through the same fromLrclib()/fromNetease() Spotify runs. Prints, per song, what each found
-// (synced or not, how many lines) and how English the words look. It prints no lyrics.
+// (synced or not, how many lines) and whether Lyusic would translate it. It prints no lyrics.
 // Run:  node scripts/sources.js
 const lyusic = require("../lyusic.js");
 
@@ -28,13 +28,7 @@ async function getJson(url) {
 }
 
 const describe = l => !l ? "-" : l.instrumental ? "instrumental"
-    : `${l.synced ? "synced" : "UNSYNCED"} ${l.lines.length} lines, English-ness ${englishness(l)}`;
-const englishness = l => {
-    const words = l.lines.map(x => x.text).join(" ").toLowerCase().match(/[a-z']+/g) || [];
-    if (words.length < 10) return "n/a";
-    for (const t of [0.2, 0.25, 0.3, 0.35, 0.4, 0.45]) if (!lyusic.looksEnglish(l.lines.map(x => x.text), t)) return `<${t}`;
-    return ">=0.45";
-};
+    : `${l.synced ? "synced" : "UNSYNCED"} ${l.lines.length} lines, ${lyusic.looksEnglish(l.lines.map(x => x.text)) ? "English: not translated" : "translated"}`;
 
 (async () => {
     for (const meta of songs) {
