@@ -1,6 +1,21 @@
 // Packaging. Windows: a one-click per-user installer (no administrator, no questions) that opens
-// Lyusic when it finishes. macOS: a dmg per architecture. Both unsigned, like Subline's Windows build.
+// Lyusic when it finishes. macOS: a dmg per architecture. Neither has a paid developer signature.
+//
+// macOS: Electron's binary carries only the linker's signature, which no longer matches once the app
+// is assembled, and a downloaded Mac app whose signature does not match is reported as "damaged",
+// with no way to open it. So the whole app is signed ad hoc (codesign --sign -) right after it is
+// assembled: a valid signature with no Apple account, so a download gets the "Apple could not verify"
+// warning with Open Anyway in System Settings → Privacy & Security instead.
+const { execFileSync } = require("node:child_process");
+const path = require("node:path");
+
 module.exports = {
+    afterPack: async ctx => {
+        if (ctx.electronPlatformName !== "darwin") return;
+        const app = path.join(ctx.appOutDir, `${ctx.packager.appInfo.productFilename}.app`);
+        execFileSync("codesign", ["--force", "--deep", "--sign", "-", app], { stdio: "inherit" });
+        execFileSync("codesign", ["--verify", "--deep", "--strict", app], { stdio: "inherit" }); // fail the build, not the download
+    },
     appId: "page.lyusic.app",
     productName: "Lyusic",
     directories: { output: "release", buildResources: "packaging" },
@@ -27,7 +42,7 @@ module.exports = {
     mac: {
         target: [{ target: "dmg", arch: ["arm64", "x64"] }],
         category: "public.app-category.music",
-        identity: null,
+        identity: null, // no developer certificate; afterPack signs it ad hoc
         artifactName: "Lyusic-mac-${arch}.${ext}",
     },
     dmg: { writeUpdateInfo: false },
