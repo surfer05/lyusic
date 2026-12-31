@@ -1,6 +1,6 @@
 // Lyusic: the app people download. One window to install; `--repair` for the background task;
 // `--headless-install` for the Windows CI test.
-const { app, BrowserWindow, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, shell } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const flow = require("./core/flow");
@@ -80,6 +80,17 @@ if (arg("--repair")) {
         win.loadFile(path.join(__dirname, "ui", "index.html"));
         win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
         win.webContents.on("will-navigate", e => e.preventDefault());
+        // Electron shows no right-click menu by itself, so pasting the key with the mouse did nothing.
+        win.webContents.on("context-menu", (_e, { isEditable, editFlags: f }) => {
+            if (!isEditable) return;
+            Menu.buildFromTemplate([
+                { role: "cut", enabled: f.canCut },
+                { role: "copy", enabled: f.canCopy },
+                { role: "paste", enabled: f.canPaste },
+                { type: "separator" },
+                { role: "selectAll", enabled: f.canSelectAll },
+            ]).popup({ window: win });
+        });
     });
     app.on("window-all-closed", () => app.quit());
 

@@ -251,6 +251,15 @@ test("closing and opening: Esc, the shortcut, going elsewhere in Spotify; settin
     assert.equal(view().hidden, false, "Ctrl+Shift+L opens");
     t.history.forEach(f => f({ pathname: "/search" }));
     assert.equal(view().hidden, true, "going elsewhere in Spotify closes it");
+    // Spotify's search drops its results down over the middle area, under the page: starting a
+    // search closes it, before any navigation.
+    keydown({ code: "KeyL", key: "L", ctrlKey: true, shiftKey: true });
+    const search = dom.window.document.createElement("input");
+    search.setAttribute("data-top-bar-search", "true");
+    dom.window.document.body.appendChild(search);
+    search.focus();
+    assert.equal(view().hidden, true, "clicking into Spotify's search closes it");
+    search.blur();
 
     // Settings from the gear: turning English off hides the English lines.
     q(".lyusic-button").click();

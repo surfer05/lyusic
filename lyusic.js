@@ -12,7 +12,7 @@
 (function lyusic() {
     "use strict";
 
-    const VERSION = "0.3.1";
+    const VERSION = "0.3.2";
     const MODEL = "openai/gpt-oss-120b";
     const ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
     const KEY_STORE = "lyusic:key";
@@ -1097,6 +1097,9 @@
         Spicetify.Player.addEventListener("songchange", onSong);
         // Going anywhere else in Spotify closes the page, as Spotify's own lyrics page does.
         whenReady(() => Spicetify.Platform?.History?.listen).then(ok => { if (ok) Spicetify.Platform.History.listen(() => { if (Date.now() >= ignoreNavUntil) closeView(); }); });
+        // So does starting a search: Spotify drops its results down over the middle area, which
+        // the page would cover until a result is picked.
+        document.addEventListener("focusin", e => { if (e.target.closest?.("[data-top-bar-search]")) closeView(); }, true);
         onSong();
         console.log(`[lyusic] ${VERSION} ready`);
         // A key typed into the Lyusic app is written in front of this file as LYUSIC_PRESET_KEY.
