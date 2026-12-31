@@ -162,6 +162,12 @@ async function repair(raw) {
     if (spotify.isPatched(p) && current === wanted) return "ok";
 
     const running = await spotify.isRunning();
+    if (running && spotify.isPatched(p)) {
+        // Lyusic is in Spotify, only older (or with an old key): the new file goes in now, and
+        // Lyusic in the running Spotify picks it up at the next song. The music is not touched.
+        await spicetify.patch(source(ctx), state.key);
+        return "updated";
+    }
     if (running) {
         // Spotify updates on a restart, so an unpatched Spotify that only just started is the
         // moment to fix it: a short restart before any music. Later, wait until it is closed.

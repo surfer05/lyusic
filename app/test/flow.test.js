@@ -97,6 +97,17 @@ test("repair: a Spotify that just started is restarted once; one in use is left 
     assert.deepEqual(s.calls, ["quit", "patch:gsk_e", "start"]);
 });
 
+test("repair: a new release goes into a Spotify in use at once, with no restart; Lyusic there loads it", async () => {
+    const { ctx, s } = world();
+    await flow.install(ctx, { key: "gsk_g" });
+    const next = 'console.log("Spicetify"); const VERSION = "0.9.0";';
+    ctx.fetch = async () => ({ ok: true, text: async () => next });
+    await flow.refreshSource(ctx, true);
+    s.running = true; s.uptime = 3 * 60 * 60; s.calls.length = 0;
+    assert.equal(await flow.repair(ctx), "updated");
+    assert.deepEqual(s.calls, ["patch:gsk_g"], "Spotify is neither quit nor started");
+});
+
 test("repair: does nothing before Lyusic was installed", async () => {
     const { ctx, s } = world();
     assert.equal(await flow.repair(ctx), "not installed");

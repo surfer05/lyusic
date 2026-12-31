@@ -12,7 +12,7 @@
 (function lyusic() {
     "use strict";
 
-    const VERSION = "0.3.2";
+    const VERSION = "0.3.3";
     const MODEL = "openai/gpt-oss-120b";
     const ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
     const KEY_STORE = "lyusic:key";
@@ -555,6 +555,7 @@
     const LYRICS_SEEN_MAX = 100;
 
     function onSong() {
+        if (stopped) return;
         const item = Spicetify.Player.data?.item ?? Spicetify.Player.data?.track;
         const uri = item?.uri || "";
         if (cur?.uri === uri) return;
@@ -855,7 +856,7 @@
 
     /** Brings the page up to date with the current song. Cheap; called whenever anything changes. */
     function refreshView() {
-        if (!viewOpen || !view) return;
+        if (stopped || !viewOpen || !view) return;
         const me = cur;
         let message = "";
         if (!me) message = "Play a song to see its lyrics here.";
@@ -1052,11 +1053,64 @@
     /** "Lyusic settings" in the profile menu. Optional. */
     async function addMenuItem() {
         const Item = await whenReady(() => Spicetify.Menu?.Item);
+        if (stopped) return;
         try {
-            new Item("Lyusic settings", false, openSettings).register();
+            const item = new Item("Lyusic settings", false, openSettings);
+            item.register();
+            undo.push(() => item.deregister?.());
         } catch (e) {
             console.warn("[lyusic] no profile-menu entry; settings are in the Lyusic page (⚙)", e);
         }
+    }
+
+    // ---------- updating in place ----------
+
+    // A new release reaches a running Spotify without a restart: the Lyusic app writes the new file
+    // into Spotify (app/core/flow.js, repair), and at the next song this one sees it, loads it, and
+    // the new one stops this one (stop) and takes over, with the page open if it was.
+    let stopped = false;
+    let loadingUpdate = false;
+    const undo = []; // what stop() takes back: listeners, the observer, the menu entry
+
+    function listen(target, type, fn, options) {
+        target.addEventListener(type, fn, options);
+        undo.push(() => target.removeEventListener(type, fn, options));
+    }
+
+    function newer(a, b) {
+        const x = a.split(".").map(Number), y = b.split(".").map(Number);
+        for (let i = 0; i < Math.max(x.length, y.length); i++) {
+            if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+        }
+        return false;
+    }
+
+    /** Loads Lyusic's file in Spotify when it is newer than this one. Never throws. */
+    async function checkForUpdate() {
+        if (stopped || loadingUpdate) return;
+        try {
+            const res = await fetch("extensions/lyusic.js", { cache: "no-store" });
+            if (!res.ok) return;
+            const v = /\bVERSION = "([0-9.]+)";/.exec(await res.text())?.[1];
+            if (!v || !newer(v, VERSION) || stopped || loadingUpdate) return;
+            loadingUpdate = true;
+            const script = document.createElement("script");
+            script.src = `extensions/lyusic.js?v=${v}`; // a new address: not the old file from cache
+            script.onerror = () => { script.remove(); loadingUpdate = false; };
+            document.head.appendChild(script);
+        } catch { /* the running version carries on */ }
+    }
+
+    /** Takes this version out of Spotify for a newer one. Returns whether the page was open. */
+    function stop() {
+        const wasOpen = viewOpen;
+        closeView();
+        stopped = true;
+        for (const f of undo.splice(0)) { try { f(); } catch { } }
+        view?.root.remove();
+        button?.remove();
+        document.getElementById("lyusic-style")?.remove();
+        return wasOpen;
     }
 
     async function start() {
@@ -1073,19 +1127,27 @@
             if (waited === 30_000) console.warn(`[lyusic] still waiting for ${missing().join(", ")}; Spicetify may not support this Spotify version`);
             await sleep(300);
         }
+        // An older version running here (this file was loaded by its checkForUpdate) steps aside.
+        const previous = window.__lyusic;
+        window.__lyusic = { version: VERSION, stop };
+        let reopen = false;
+        try { reopen = previous?.stop?.() === true; } catch (e) { console.warn("[lyusic] the old version did not stop cleanly", e); }
+
         const style = document.createElement("style");
         style.id = "lyusic-style";
         style.textContent = CSS;
         document.head.appendChild(style);
 
         placeButton();
-        new MutationObserver(placeButton).observe(document.body, { childList: true, subtree: true });
+        const observer = new MutationObserver(placeButton);
+        observer.observe(document.body, { childList: true, subtree: true });
+        undo.push(() => observer.disconnect());
         // Spotify's lyrics button opens Spotify's own lyrics: one lyrics view at a time.
-        document.addEventListener("click", e => {
+        listen(document, "click", e => {
             if (!closingSpotifys && e.target.closest?.('[data-testid="lyrics-button"]')) closeView();
         }, true);
         addMenuItem();
-        document.addEventListener("keydown", e => {
+        listen(document, "keydown", e => {
             if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === "KeyL") {
                 e.preventDefault();
                 toggleView();
@@ -1094,13 +1156,20 @@
                 closeView();
             }
         });
-        Spicetify.Player.addEventListener("songchange", onSong);
+        const onSongChange = () => { onSong(); checkForUpdate(); };
+        Spicetify.Player.addEventListener("songchange", onSongChange);
+        undo.push(() => Spicetify.Player.removeEventListener?.("songchange", onSongChange));
         // Going anywhere else in Spotify closes the page, as Spotify's own lyrics page does.
-        whenReady(() => Spicetify.Platform?.History?.listen).then(ok => { if (ok) Spicetify.Platform.History.listen(() => { if (Date.now() >= ignoreNavUntil) closeView(); }); });
+        whenReady(() => Spicetify.Platform?.History?.listen).then(ok => {
+            if (!ok || stopped) return;
+            const unlisten = Spicetify.Platform.History.listen(() => { if (Date.now() >= ignoreNavUntil) closeView(); });
+            if (typeof unlisten === "function") undo.push(unlisten);
+        });
         // So does starting a search: Spotify drops its results down over the middle area, which
         // the page would cover until a result is picked.
-        document.addEventListener("focusin", e => { if (e.target.closest?.("[data-top-bar-search]")) closeView(); }, true);
+        listen(document, "focusin", e => { if (e.target.closest?.("[data-top-bar-search]")) closeView(); }, true);
         onSong();
+        if (reopen) openView();
         console.log(`[lyusic] ${VERSION} ready`);
         // A key typed into the Lyusic app is written in front of this file as LYUSIC_PRESET_KEY.
         // Take it whenever it is new, so changing the key in the app wins over an old one here.

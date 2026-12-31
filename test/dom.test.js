@@ -47,6 +47,8 @@ window.fetch = async (url, init) => {
     }
     if (url.startsWith("https://lrclib.net/api/search?")) return new Response("[]", { status: 200 });
     if (url.startsWith("https://lrclib.net/")) return new Response("{}", { status: 404 });
+    // Lyusic's own file in Spotify, as the Lyusic app last wrote it (t.onDisk: what a new release put there).
+    if (url.startsWith("extensions/lyusic.js")) return t.onDisk ? new Response(t.onDisk, { status: 200 }) : new Response("", { status: 404 });
     return realFetch(url, init);
 };
 
@@ -54,11 +56,12 @@ window.Spicetify = {
     Player: {
         data: { item: TRACKS.A },
         addEventListener: (type, f) => { if (type === "songchange") t.songListeners.push(f); },
+        removeEventListener: (type, f) => { if (type === "songchange") t.songListeners = t.songListeners.filter(g => g !== f); },
         getProgress: () => t.pos,
         getDuration: () => 200000,
         seek: ms => t.seeks.push(ms),
     },
-    Platform: { version: "1.2.3", History: { listen: f => t.history.push(f) } },
+    Platform: { version: "1.2.3", History: { listen: f => { t.history.push(f); return () => { t.history = t.history.filter(g => g !== f); }; } } },
     CosmosAsync: {
         get: async url => {
             if (url.includes("color-lyrics/v2/track/aaa")) return SPOTIFY_A;
@@ -88,7 +91,7 @@ document.addEventListener("click", e => {
 });
 setTimeout(() => {
     t.drawPlaybar();
-    Spicetify.Menu = { Item: class { constructor(name, on, click) { this.name = name; this.click = click; } register() { t.menu = this; } } };
+    Spicetify.Menu = { Item: class { constructor(name, on, click) { this.name = name; this.click = click; } register() { t.menu = this; } deregister() { if (t.menu === this) t.menu = null; } } };
 }, 300);`;
 
 async function boot({ key = "gsk_test" } = {}) {
@@ -423,4 +426,47 @@ test("a key from the Lyusic app reaches Spotify, once per new key", async () => 
         "gsk_changed_in_spotify", "the same key from the app does not undo a change made in Spotify");
     assert.equal(await startWith("gsk_new_in_app", { "lyusic:key": "gsk_changed_in_spotify", "lyusic:preset-applied": "gsk_from_app" }),
         "gsk_new_in_app", "a new key typed into the app wins");
+});
+
+test("a new release reaches a running Spotify: at the next song Lyusic loads it and hands over, page and all", async () => {
+    const { dom, document, t, q, errors, view } = await boot();
+    q(".lyusic-button").click();
+    await wait(300);
+    assert.equal(view().hidden, false);
+
+    // Nothing new on disk: a song change loads nothing.
+    t.play("B");
+    await wait(100);
+    assert.equal(document.querySelectorAll('script[src^="extensions/lyusic.js"]').length, 0);
+
+    // The Lyusic app wrote a newer file: the next song change loads it, once.
+    const NEXT = SRC.replace(/const VERSION = "[0-9.]+";/, 'const VERSION = "99.0.0";');
+    t.onDisk = NEXT;
+    t.play("A");
+    await wait(100);
+    t.play("B");
+    await wait(100);
+    const loads = [...document.querySelectorAll('script[src^="extensions/lyusic.js"]')];
+    assert.equal(loads.length, 1, "loaded once");
+    assert.equal(loads[0].getAttribute("src"), "extensions/lyusic.js?v=99.0.0", "a new address, so not the old file from cache");
+
+    // What that script tag does in Spotify: the new version starts and the old one steps aside.
+    dom.window.eval(NEXT);
+    await wait(500);
+    assert.equal(document.querySelectorAll(".lyusic-button").length, 1, "one button");
+    assert.equal(document.querySelectorAll(".lyusic-view").length, 1, "one page");
+    assert.equal(document.querySelectorAll("#lyusic-style").length, 1, "one style sheet");
+    assert.equal(t.songListeners.length, 1, "only the new version follows songs");
+    assert.equal(t.history.length, 1, "only the new version listens to navigation");
+    assert.ok(t.menu, "the profile-menu entry is there, once");
+    assert.equal(view().hidden, false, "the page was open, so it stays open");
+    assert.ok(q(".lyusic-button").classList.contains("lyusic-on"));
+
+    // The new version works: it follows the next song, and the shortcut still toggles one page.
+    t.play("A");
+    await wait(300);
+    assert.equal(q(".lyusic-title").textContent, "Raat Ki Baat");
+    document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+    assert.equal(view().hidden, true);
+    assert.deepEqual(errors, []);
 });
