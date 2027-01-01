@@ -70,7 +70,10 @@ if (arg("--repair")) {
     if (!app.requestSingleInstanceLock()) app.quit();
     let win = null;
     app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
-    app.whenReady().then(() => {
+    app.whenReady().then(async () => {
+        // The Mac app has no Dock icon (LSUIElement, electron-builder.js) so the background repair
+        // stays out of sight; the window someone opened gets one, with the app's menu.
+        await app.dock?.show();
         win = new BrowserWindow({
             width: 520, height: 620, resizable: false, maximizable: false, title: "Lyusic",
             backgroundColor: "#121212", autoHideMenuBar: true, show: false,

@@ -44,6 +44,9 @@ module.exports = {
         category: "public.app-category.music",
         identity: null, // no developer certificate; afterPack signs it ad hoc
         artifactName: "Lyusic-mac-${arch}.${ext}",
+        // No Dock icon: the LaunchAgent starts `Lyusic --repair` every 5 minutes, and an icon popping
+        // up each time looks like something sneaking in. The window asks for the icon itself (main.js).
+        extendInfo: { LSUIElement: true },
     },
     dmg: { writeUpdateInfo: false },
 };
